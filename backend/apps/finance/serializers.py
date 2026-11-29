@@ -79,7 +79,7 @@ class UserSummarySerializer(serializers.ModelSerializer):
 
 class EmployeeProfileSerializer(serializers.ModelSerializer):
     user = UserSummarySerializer(read_only=True)
-    display_name = serializers.SerializerMethodField()
+    display_name = serializers.CharField(read_only=True)
     user_id = serializers.PrimaryKeyRelatedField(
         source="user",
         queryset=User.objects.all(),
@@ -131,12 +131,6 @@ class EmployeeProfileSerializer(serializers.ModelSerializer):
             "updated_at",
         )
         read_only_fields = ("id", "display_name", "created_by", "created_at", "updated_at")
-
-    def get_display_name(self, obj):
-        name = f"{obj.first_name} {obj.last_name}".strip()
-        if name:
-            return name
-        return obj.user.get_full_name() or obj.user.username if obj.user else obj.employee_number
 
     def validate(self, attrs):
         if self.instance and "password" in attrs:
@@ -230,6 +224,12 @@ class EmployeeProfileSerializer(serializers.ModelSerializer):
             )
             if role_slugs:
                 user.roles.set(resolve_roles(role_slugs))
+        elif user is not None:
+            user = User.objects.select_for_update().get(pk=user.pk)
+            if EmployeeProfile.objects.filter(user=user).exists():
+                raise serializers.ValidationError(
+                    {"user_id": "This system user already has an employee profile."}
+                )
 
         profile = EmployeeProfile.objects.create(
             user=user, first_name=first_name, last_name=last_name, **validated_data
@@ -294,7 +294,7 @@ class AccountingPeriodSerializer(serializers.ModelSerializer):
 
 
 class EmployeeSalaryAdjustmentSerializer(serializers.ModelSerializer):
-    employee_name = serializers.SerializerMethodField()
+    employee_name = serializers.CharField(source="employee.display_name", read_only=True)
     effective_period_label = serializers.SerializerMethodField()
     change_amount = serializers.DecimalField(
         max_digits=14,
@@ -334,14 +334,6 @@ class EmployeeSalaryAdjustmentSerializer(serializers.ModelSerializer):
             "updated_at",
         )
 
-    def get_employee_name(self, obj):
-        name = f"{obj.employee.first_name} {obj.employee.last_name}".strip()
-        if name:
-            return name
-        if obj.employee.user_id:
-            return obj.employee.user.get_full_name() or obj.employee.user.username
-        return obj.employee.employee_number
-
     def get_effective_period_label(self, obj):
         period = obj.effective_period
         return f"{period.period_start:%d %b %Y} to {period.period_end:%d %b %Y}"
@@ -366,7 +358,7 @@ class EmployeeSalaryAdjustmentSerializer(serializers.ModelSerializer):
 
 
 class PayrollEntrySerializer(serializers.ModelSerializer):
-    employee_name = serializers.CharField(source="employee.user", read_only=True)
+    employee_name = serializers.CharField(source="employee.display_name", read_only=True)
     production_amount = serializers.DecimalField(
         max_digits=14,
         decimal_places=2,

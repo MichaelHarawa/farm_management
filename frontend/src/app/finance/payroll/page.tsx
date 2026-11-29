@@ -17,9 +17,7 @@ import {
   FinancePageShell,
   Panel,
 } from "@/features/finance/components/FinanceUI";
-import {
-  formatDate,
-} from "@/features/finance/utils/formatters";
+import { formatDate } from "@/features/finance/utils/formatters";
 
 export default async function FinancePayrollPage() {
   const [periods, entries, batches, employees, salaryAdjustments] = await Promise.all([
@@ -29,6 +27,17 @@ export default async function FinancePayrollPage() {
     getEmployees("/finance/payroll"),
     getSalaryAdjustments("/finance/payroll"),
   ]);
+  const periodStarts = new Map(periods.map((period) => [period.id, period.period_start]));
+  const periodLabels = Object.fromEntries(periods.map((period) => [
+    period.id,
+    `${formatDate(period.period_start)} to ${formatDate(period.period_end)}`,
+  ]));
+  const latestEntries = [...entries].sort((left, right) =>
+    (periodStarts.get(right.accounting_period) ?? "").localeCompare(
+      periodStarts.get(left.accounting_period) ?? "",
+    ),
+  );
+
   return (
     <FinancePageShell
       eyebrow="Finance / Payroll"
@@ -77,7 +86,7 @@ export default async function FinancePayrollPage() {
 
       <Panel title="Payroll Entries">
         {entries.length ? (
-          <PayrollLedgerManager entries={entries} batches={batches} />
+          <PayrollLedgerManager entries={latestEntries} batches={batches} periodLabels={periodLabels} />
         ) : (
           <EmptyState message="No payroll entries have been generated." />
         )}

@@ -6,7 +6,8 @@ import { clientApiFetch } from "@/lib/client-api";
 import { getApiErrorMessage } from "@/lib/errors";
 import { MobileRecordList } from "@/components/ui/MobileRecordList";
 import { PaginatedTableBody } from "@/components/ui/PaginatedTableBody";
-import { BackLink } from "@/components/ui";
+import { BackLink, Dialog } from "@/components/ui";
+import { EmployeeCreateForm } from "@/features/finance/components/FinanceForms";
 
 type Role = { slug: string; name: string };
 type SystemUser = {
@@ -35,6 +36,7 @@ export default function AdministrationPage() {
   const [form, setForm] = useState(initialForm);
   const [showCreate, setShowCreate] = useState(false);
   const [editingUser, setEditingUser] = useState<SystemUser | null>(null);
+  const [payrollUser, setPayrollUser] = useState<SystemUser | null>(null);
   const [roleDraft, setRoleDraft] = useState<string[]>([]);
   const [history, setHistory] = useState<{ user: SystemUser; events: AuditEvent[] } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -125,16 +127,41 @@ export default function AdministrationPage() {
     } catch (requestError) { setError(getApiErrorMessage(requestError)); }
   };
 
+  const employeeLink = (user: SystemUser) => user.employee_number || (
+    <button
+      type="button"
+      onClick={() => setPayrollUser(user)}
+      className="rounded border px-3 py-2 font-bold"
+    >
+      Set up payroll
+    </button>
+  );
+
   return <main className="min-h-screen bg-[var(--page-cream)] px-5 py-10 sm:px-8">
+    <Dialog
+      open={payrollUser !== null}
+      onClose={() => setPayrollUser(null)}
+      title="Set up payroll"
+    >
+      {payrollUser ? (
+        <EmployeeCreateForm
+          existingUser={payrollUser}
+          onSuccess={() => {
+            setPayrollUser(null);
+            void load();
+          }}
+        />
+      ) : null}
+    </Dialog>
     <div className="mx-auto max-w-7xl">
       <BackLink href="/">Home</BackLink>
       <div className="mt-5 flex flex-wrap items-end justify-between gap-4"><div><p className="text-label text-[var(--navy-muted)]">Administration / System access</p><h1 className="font-display mt-3 text-4xl text-[var(--navy)] sm:text-5xl">System users.</h1><p className="mt-4 max-w-2xl text-[var(--navy-soft)]">Technical account access, roles, activation, password resets, and audit history. Financial operations remain in Finance.</p></div><button onClick={() => setShowCreate(true)} className="finance-button w-full text-[var(--navy)] sm:w-auto">Create system user</button></div>
       {error ? <p role="alert" className="mt-5 rounded-lg bg-red-50 p-4 text-red-800">{error}</p> : null}
-      <MobileRecordList className="mt-8" records={users.map((user) => ({ key: user.id, title: user.full_name || user.username, subtitle: `${user.username} · ${user.email}`, badge: <span className={`rounded-full px-2 py-1 text-xs font-bold ${user.is_active ? "bg-green-50 text-green-800" : "bg-red-50 text-red-800"}`}>{user.is_active ? "Active" : "Inactive"}</span>, fields: [{ label: "Roles", value: user.roles.map((role) => role.name).join(", ") || "No role" }, { label: "Employee link", value: user.employee_number || "Not linked" }, { label: "Last login", value: user.last_login ? new Date(user.last_login).toLocaleString() : "Never" }], actions: <><button disabled={busy} onClick={() => openRoleEditor(user)} className="rounded border px-3 py-2 font-bold">Edit roles</button><button disabled={busy} onClick={() => void toggleActive(user)} className="rounded border px-3 py-2 font-bold">{user.is_active ? "Deactivate" : "Activate"}</button><button onClick={() => void resetPassword(user)} className="rounded border px-3 py-2 font-bold">Reset password</button><button onClick={() => void showHistory(user)} className="rounded border px-3 py-2 font-bold">Audit history</button></> }))} emptyMessage={loading ? "Loading system users…" : "No system users found."} />
+      <MobileRecordList className="mt-8" records={users.map((user) => ({ key: user.id, title: user.full_name || user.username, subtitle: `${user.username} · ${user.email}`, badge: <span className={`rounded-full px-2 py-1 text-xs font-bold ${user.is_active ? "bg-green-50 text-green-800" : "bg-red-50 text-red-800"}`}>{user.is_active ? "Active" : "Inactive"}</span>, fields: [{ label: "Roles", value: user.roles.map((role) => role.name).join(", ") || "No role" }, { label: "Employee link", value: employeeLink(user) }, { label: "Last login", value: user.last_login ? new Date(user.last_login).toLocaleString() : "Never" }], actions: <><button disabled={busy} onClick={() => openRoleEditor(user)} className="rounded border px-3 py-2 font-bold">Edit roles</button><button disabled={busy} onClick={() => void toggleActive(user)} className="rounded border px-3 py-2 font-bold">{user.is_active ? "Deactivate" : "Activate"}</button><button onClick={() => void resetPassword(user)} className="rounded border px-3 py-2 font-bold">Reset password</button><button onClick={() => void showHistory(user)} className="rounded border px-3 py-2 font-bold">Audit history</button></> }))} emptyMessage={loading ? "Loading system users…" : "No system users found."} />
       <section className="mt-8 hidden overflow-x-auto rounded-xl border border-[var(--line)] bg-white md:block"><table className="min-w-[1000px] w-full text-sm"><thead className="bg-[#f6f3eb] text-left"><tr><th className="p-3">User</th><th className="p-3">Roles</th><th className="p-3">Employee link</th><th className="p-3">Last login</th><th className="p-3">Status</th><th className="p-3">Actions</th></tr></thead><PaginatedTableBody columnCount={6} itemLabel="system users" emptyMessage={loading ? "Loading system users…" : "No system users found."}>
         {loading ? <tr><td colSpan={6} className="p-8 text-center">Loading system users…</td></tr> : null}
         {!loading && !users.length ? <tr><td colSpan={6} className="p-8 text-center">No system users found.</td></tr> : null}
-        {users.map((user) => <tr key={user.id} className="border-t"><td className="p-3"><strong>{user.full_name}</strong><br/><span className="text-[var(--navy-muted)]">{user.username} · {user.email}</span></td><td className="p-3">{user.roles.map((role) => role.name).join(", ") || "No role"}</td><td className="p-3">{user.employee_number || "Not linked"}</td><td className="p-3">{user.last_login ? new Date(user.last_login).toLocaleString() : "Never"}</td><td className="p-3">{user.is_active ? "Active" : "Inactive"}</td><td className="p-3"><div className="flex flex-wrap gap-2"><button disabled={busy} onClick={() => openRoleEditor(user)} className="rounded border px-3 py-2 font-bold">Edit roles</button><button disabled={busy} onClick={() => void toggleActive(user)} className="rounded border px-3 py-2 font-bold">{user.is_active ? "Deactivate" : "Activate"}</button><button onClick={() => void resetPassword(user)} className="rounded border px-3 py-2 font-bold">Reset password</button><button onClick={() => void showHistory(user)} className="rounded border px-3 py-2 font-bold">Audit history</button></div></td></tr>)}
+        {users.map((user) => <tr key={user.id} className="border-t"><td className="p-3"><strong>{user.full_name}</strong><br/><span className="text-[var(--navy-muted)]">{user.username} · {user.email}</span></td><td className="p-3">{user.roles.map((role) => role.name).join(", ") || "No role"}</td><td className="p-3">{employeeLink(user)}</td><td className="p-3">{user.last_login ? new Date(user.last_login).toLocaleString() : "Never"}</td><td className="p-3">{user.is_active ? "Active" : "Inactive"}</td><td className="p-3"><div className="flex flex-wrap gap-2"><button disabled={busy} onClick={() => openRoleEditor(user)} className="rounded border px-3 py-2 font-bold">Edit roles</button><button disabled={busy} onClick={() => void toggleActive(user)} className="rounded border px-3 py-2 font-bold">{user.is_active ? "Deactivate" : "Activate"}</button><button onClick={() => void resetPassword(user)} className="rounded border px-3 py-2 font-bold">Reset password</button><button onClick={() => void showHistory(user)} className="rounded border px-3 py-2 font-bold">Audit history</button></div></td></tr>)}
       </PaginatedTableBody></table></section>
     </div>
 

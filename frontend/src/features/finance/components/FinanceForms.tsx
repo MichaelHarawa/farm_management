@@ -2,14 +2,20 @@
 
 import { Dialog } from "@/components/ui";
 import type { PoultryBatch } from "@/features/poultry/types";
+import { clientApiFetch } from "@/lib/client-api";
+import { getApiErrorMessage } from "@/lib/errors";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
 
 import type {
   AccountingPeriod,
   AssetCategory,
+  EmployeeProfile,
+  PayrollEntry,
   SharedConsumableLot,
 } from "../types";
+import { formatDate } from "../utils/formatters";
 
 type SubmitState = {
   status: "idle" | "loading" | "error";
@@ -59,6 +65,8 @@ async function postJson(path: string, payload: unknown) {
     const details: unknown = await response.json().catch(() => null);
     throw new Error(financeRequestError(details));
   }
+
+  return response;
 }
 
 function financeRequestError(details: unknown): string {
@@ -113,7 +121,17 @@ function FinanceFormDialog({
   );
 }
 
-export function EmployeeCreateForm({ onSuccess }: FormSuccessProps = {}) {
+type EmployeeCreateFormProps = FormSuccessProps & {
+  existingUser?: {
+    id: string;
+    full_name: string;
+    username: string;
+    job_title: string;
+    department: string;
+  };
+};
+
+export function EmployeeCreateForm({ existingUser, onSuccess }: EmployeeCreateFormProps = {}) {
   const router = useRouter();
   const [state, setState] = useState(initialState);
   const [departmentChoice, setDepartmentChoice] = useState("production");
@@ -132,17 +150,20 @@ export function EmployeeCreateForm({ onSuccess }: FormSuccessProps = {}) {
       departmentChoice === "other"
         ? String(formData.get("department_other") ?? "").trim()
         : DEPARTMENT_OPTIONS.find(([value]) => value === departmentChoice)?.[1] ?? "";
-    const payload = {
+    const newAccount = {
       username: formData.get("username"),
       email: formData.get("email"),
       first_name: formData.get("first_name"),
       last_name: formData.get("last_name"),
       password: formData.get("password"),
       role_slugs: roleSlug ? [roleSlug] : [],
+    };
+    const payload = {
+      ...(existingUser ? { user_id: existingUser.id } : newAccount),
       employee_number: formData.get("employee_number"),
       employment_type: formData.get("employment_type"),
-      job_title: jobTitle,
-      department,
+      job_title: existingUser ? formData.get("job_title") : jobTitle,
+      department: existingUser ? formData.get("department") : department,
       employment_start_date: formData.get("employment_start_date"),
       base_monthly_salary: formData.get("base_monthly_salary"),
       standard_working_hours_per_day: hoursPerDay,
@@ -167,53 +188,73 @@ export function EmployeeCreateForm({ onSuccess }: FormSuccessProps = {}) {
   }
 
   return (
-    <form action={onSubmit} className="grid gap-4 md:grid-cols-2">
-      <TextInput label="Username" name="username" required />
-      <TextInput label="Email" name="email" type="email" required />
-      <TextInput label="First name" name="first_name" />
-      <TextInput label="Last name" name="last_name" />
-      <TextInput label="Temporary password" name="password" type="password" required />
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        void onSubmit(new FormData(event.currentTarget));
+      }}
+      className="grid gap-4 md:grid-cols-2"
+    >
+      {existingUser ? (
+        <p className="text-sm text-[var(--navy-muted)] md:col-span-2">
+          Employee profile for <strong>{existingUser.full_name || existingUser.username}</strong>
+          {" "}({existingUser.username})
+        </p>
+      ) : (
+        <>
+          <TextInput label="Username" name="username" required />
+          <TextInput label="Email" name="email" type="email" required />
+          <TextInput label="First name" name="first_name" />
+          <TextInput label="Last name" name="last_name" />
+          <TextInput label="Temporary password" name="password" type="password" required />
+        </>
+      )}
       <TextInput label="Employee number" name="employee_number" required />
-      <label className="grid gap-2 text-sm font-bold text-[var(--navy)]">
-        System role/job title
-        <select
-          name="role_choice"
-          className="form-input"
-          value={roleChoice}
-          onChange={(event) => setRoleChoice(event.target.value)}
-        >
-          {ROLE_JOB_OPTIONS.map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      {roleChoice === "other" ? (
-        <TextInput
-          label="Other system role/job title"
-          name="role_other"
-          required
-        />
-      ) : null}
-      <label className="grid gap-2 text-sm font-bold text-[var(--navy)]">
-        Department
-        <select
-          name="department_choice"
-          className="form-input"
-          value={departmentChoice}
-          onChange={(event) => setDepartmentChoice(event.target.value)}
-        >
-          {DEPARTMENT_OPTIONS.map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      {departmentChoice === "other" ? (
-        <TextInput label="Other department" name="department_other" required />
-      ) : null}
+      {existingUser ? (
+        <>
+          <TextInput label="Job title" name="job_title" defaultValue={existingUser.job_title} required />
+          <TextInput label="Department" name="department" defaultValue={existingUser.department} />
+        </>
+      ) : (
+        <>
+          <label className="grid gap-2 text-sm font-bold text-[var(--navy)]">
+            System role/job title
+            <select
+              name="role_choice"
+              className="form-input"
+              value={roleChoice}
+              onChange={(event) => setRoleChoice(event.target.value)}
+            >
+              {ROLE_JOB_OPTIONS.map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {roleChoice === "other" ? (
+            <TextInput label="Other system role/job title" name="role_other" required />
+          ) : null}
+          <label className="grid gap-2 text-sm font-bold text-[var(--navy)]">
+            Department
+            <select
+              name="department_choice"
+              className="form-input"
+              value={departmentChoice}
+              onChange={(event) => setDepartmentChoice(event.target.value)}
+            >
+              {DEPARTMENT_OPTIONS.map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {departmentChoice === "other" ? (
+            <TextInput label="Other department" name="department_other" required />
+          ) : null}
+        </>
+      )}
       <SelectInput
         label="Employment type"
         name="employment_type"
@@ -269,7 +310,7 @@ export function EmployeeCreateForm({ onSuccess }: FormSuccessProps = {}) {
         step="0.01"
         defaultValue="10.00"
       />
-      <FormFooter state={state} label="Create employee" />
+      <FormFooter state={state} label={existingUser ? "Create payroll profile" : "Create employee"} />
     </form>
   );
 }
@@ -286,11 +327,29 @@ export function EmployeeCreateDialog() {
   );
 }
 
+type PayrollEmployee = Pick<EmployeeProfile, "id" | "display_name" | "employee_number">;
+
 export function PeriodActionButtons({ period }: { period: AccountingPeriod }) {
   const router = useRouter();
   const [state, setState] = useState(initialState);
+  const [payrollEmployees, setPayrollEmployees] = useState<PayrollEmployee[] | null>(null);
+  const [payrollMessage, setPayrollMessage] = useState("");
   const [reopenIsOpen, setReopenIsOpen] = useState(false);
   const [reopeningReason, setReopeningReason] = useState("");
+
+  async function reviewPayroll() {
+    setState({ status: "loading", message: "" });
+    setPayrollMessage("");
+    try {
+      const employees = await clientApiFetch<PayrollEmployee[]>(
+        `/api/finance/accounting-periods/${period.id}/payroll-employees`,
+      );
+      setPayrollEmployees(employees);
+      setState(initialState);
+    } catch (error) {
+      setState({ status: "error", message: getApiErrorMessage(error) });
+    }
+  }
 
   async function runAction(
     action: "generate-payroll" | "recalculate" | "close" | "reopen",
@@ -302,7 +361,14 @@ export function PeriodActionButtons({ period }: { period: AccountingPeriod }) {
 
     setState({ status: "loading", message: "" });
     try {
-      await postJson(`/api/finance/accounting-periods/${period.id}/${action}`, payload);
+      const response = await postJson(`/api/finance/accounting-periods/${period.id}/${action}`, payload);
+      if (action === "generate-payroll") {
+        const entries: PayrollEntry[] = await response.json();
+        setPayrollMessage(entries.length
+          ? `Payroll is ready for ${entries.length} ${entries.length === 1 ? "employee" : "employees"}.`
+          : "No employees qualified for payroll in this period.");
+        setPayrollEmployees(null);
+      }
       setState(initialState);
       if (action === "reopen") {
         setReopenIsOpen(false);
@@ -324,7 +390,7 @@ export function PeriodActionButtons({ period }: { period: AccountingPeriod }) {
           <>
             <button
               type="button"
-              onClick={() => runAction("generate-payroll")}
+              onClick={reviewPayroll}
               disabled={state.status === "loading"}
               className="finance-button disabled:cursor-wait disabled:opacity-60"
             >
@@ -359,12 +425,60 @@ export function PeriodActionButtons({ period }: { period: AccountingPeriod }) {
             Reopen Period
           </button>
         )}
-        {state.status === "error" ? (
-          <span className="text-sm font-semibold text-[var(--danger)]">
+        {state.status === "error" && payrollEmployees === null && !reopenIsOpen ? (
+          <span role="alert" className="text-sm font-semibold text-[var(--danger)]">
             {state.message}
           </span>
         ) : null}
+        {payrollMessage ? <p role="status" className="text-sm">{payrollMessage}</p> : null}
       </div>
+
+      <Dialog
+        open={payrollEmployees !== null}
+        onClose={() => {
+          if (state.status === "loading") return;
+          setPayrollEmployees(null);
+          setState(initialState);
+        }}
+        title="Review payroll employees"
+        size="md"
+      >
+        <div className="grid gap-4">
+          <p className="text-sm text-[var(--navy-muted)]">
+            {formatDate(period.period_start)} to {formatDate(period.period_end)}
+          </p>
+          {payrollEmployees?.length ? (
+            <ul className="max-h-60 overflow-y-auto rounded-lg border border-[var(--line)]">
+              {payrollEmployees.map((employee) => (
+                <li key={employee.id} className="flex flex-wrap justify-between gap-2 border-b border-[var(--line)] px-4 py-3 text-sm last:border-b-0">
+                  <span className="font-bold">{employee.display_name}</span>
+                  <span className="text-[var(--navy-muted)]">{employee.employee_number}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm">No employees qualify for this period.</p>
+          )}
+          <p className="text-sm text-[var(--navy-muted)]">
+            Payroll includes active permanent employees whose employment dates overlap this period. Check the{" "}
+            <Link href="/finance/employees" className="font-bold underline">employee register</Link>
+            {" "}for missing employees.
+          </p>
+          {state.status === "error" ? (
+            <p role="alert" className="text-sm font-semibold text-[var(--danger)]">{state.message}</p>
+          ) : null}
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => runAction("generate-payroll")}
+              disabled={state.status === "loading" || !payrollEmployees?.length}
+              className="finance-button disabled:opacity-60"
+            >
+              {state.status === "loading" ? "Generating..." : "Generate Payroll"}
+            </button>
+          </div>
+        </div>
+      </Dialog>
 
       <Dialog
         open={reopenIsOpen}

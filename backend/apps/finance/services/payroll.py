@@ -116,16 +116,8 @@ def record_salary_adjustment(
     return adjustment
 
 
-@transaction.atomic
-def generate_payroll_for_period(
-    period: AccountingPeriod,
-    *,
-    created_by=None,
-) -> list[PayrollEntry]:
-    if period.status == PeriodStatus.CLOSED:
-        raise ValueError("Cannot generate payroll for a closed period.")
-
-    employees = EmployeeProfile.objects.select_related("user").filter(
+def payroll_employees_for_period(period: AccountingPeriod):
+    return EmployeeProfile.objects.select_related("user").filter(
         is_active=True,
         employment_type=EmploymentType.PERMANENT,
         employment_start_date__lte=period.period_end,
@@ -134,8 +126,19 @@ def generate_payroll_for_period(
         | models.Q(employment_end_date__gte=period.period_start)
     )
 
+
+@transaction.atomic
+def generate_payroll_for_period(
+    period: AccountingPeriod,
+    *,
+    created_by=None,
+) -> list[PayrollEntry]:
+    period = AccountingPeriod.objects.select_for_update().get(pk=period.pk)
+    if period.status == PeriodStatus.CLOSED:
+        raise ValueError("Cannot generate payroll for a closed period.")
+
     entries: list[PayrollEntry] = []
-    for employee in employees:
+    for employee in payroll_employees_for_period(period):
         gross_salary = salary_for_period(employee, period)
         entry, _ = PayrollEntry.objects.get_or_create(
             accounting_period=period,

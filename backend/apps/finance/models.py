@@ -345,6 +345,15 @@ class EmployeeProfile(DollarReferenceMixin, TimestampedModel):
     def __str__(self) -> str:
         return f"{self.employee_number} - {self.user or self.job_title}"
 
+    @property
+    def display_name(self) -> str:
+        name = f"{self.first_name} {self.last_name}".strip()
+        if name:
+            return name
+        if self.user_id:
+            return self.user.get_full_name() or self.user.username
+        return self.employee_number
+
     def clean(self):
         super().clean()
         allocation_total = (

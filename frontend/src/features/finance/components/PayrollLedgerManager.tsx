@@ -15,7 +15,15 @@ import { formatCurrency, formatDate } from "../utils/formatters";
 type FundingRow = { funding_source: string; source_query: string; amount: string };
 type CostRow = { beneficiary_type: "batch" | "administration"; batch: string; amount: string };
 
-export function PayrollLedgerManager({ entries, batches }: { entries: PayrollEntry[]; batches: PoultryBatch[] }) {
+export function PayrollLedgerManager({
+  entries,
+  batches,
+  periodLabels,
+}: {
+  entries: PayrollEntry[];
+  batches: PoultryBatch[];
+  periodLabels: Record<number, string>;
+}) {
   const router = useRouter();
   const [active, setActive] = useState<PayrollEntry | null>(null);
   const [mode, setMode] = useState<"payment" | "allocation">("payment");
@@ -142,6 +150,7 @@ export function PayrollLedgerManager({ entries, batches }: { entries: PayrollEnt
         subtitle: `Payroll entry #${entry.id}`,
         badge: <span className={`rounded-full px-2 py-1 text-xs font-bold ${Number(entry.outstanding_salary) > 0 ? "bg-amber-100 text-amber-900" : "bg-green-100 text-green-800"}`}>{entry.payment_status.replaceAll("_", " ")}</span>,
         fields: [
+          { label: "Period", value: periodLabels[entry.accounting_period] ?? "—" },
           { label: "Gross salary", value: formatCurrency(entry.gross_salary) },
           { label: "Net payable", value: formatCurrency(entry.net_salary_payable) },
           { label: "Paid", value: formatCurrency(entry.amount_paid) },
@@ -153,7 +162,11 @@ export function PayrollLedgerManager({ entries, batches }: { entries: PayrollEnt
     <div className="hidden overflow-x-auto md:block"><table className="min-w-full border-collapse text-sm">
       <thead><tr className="border-b border-[var(--line)] text-left text-[var(--navy-muted)]"><th className="py-3 pr-4">Employee / period</th><th className="py-3 pr-4">Gross</th><th className="py-3 pr-4">Deductions / net</th><th className="py-3 pr-4">Paid / outstanding</th><th className="py-3 pr-4">Status</th><th className="py-3">Action</th></tr></thead>
       <PaginatedTableBody columnCount={6} itemLabel="payroll entries">{entries.map((entry) => <tr key={entry.id} className="border-b border-[var(--line)]">
-        <td className="py-4 pr-4 font-bold">{entry.employee_name}</td><td className="py-4 pr-4">{formatCurrency(entry.gross_salary)}</td><td className="py-4 pr-4">{formatCurrency(entry.deductions)} / {formatCurrency(entry.net_salary_payable)}</td><td className="py-4 pr-4">{formatCurrency(entry.amount_paid)} / {formatCurrency(entry.outstanding_salary)}</td><td className="py-4 pr-4 capitalize">{entry.payment_status.replaceAll("_", " ")}</td>
+        <td className="py-4 pr-4">
+          <p className="font-bold">{entry.employee_name}</p>
+          <p className="text-xs text-[var(--navy-muted)]">{periodLabels[entry.accounting_period]}</p>
+        </td>
+        <td className="py-4 pr-4">{formatCurrency(entry.gross_salary)}</td><td className="py-4 pr-4">{formatCurrency(entry.deductions)} / {formatCurrency(entry.net_salary_payable)}</td><td className="py-4 pr-4">{formatCurrency(entry.amount_paid)} / {formatCurrency(entry.outstanding_salary)}</td><td className="py-4 pr-4 capitalize">{entry.payment_status.replaceAll("_", " ")}</td>
         <td className="py-4"><div className="flex flex-wrap gap-2"><button disabled={Number(entry.outstanding_salary) <= 0} className="rounded-lg border border-[var(--navy)] px-3 py-2 font-bold disabled:opacity-40" onClick={() => openPayment(entry, "advance")}>Record advance</button><button disabled={Number(entry.outstanding_salary) <= 0} className="rounded-lg bg-[var(--gold)] px-3 py-2 font-extrabold text-[var(--navy)] disabled:opacity-40" onClick={() => openPayment(entry, "salary")}>Pay remaining salary</button><button className="rounded-lg bg-[var(--navy)] px-3 py-2 font-bold text-white" onClick={() => openAllocation(entry)}>Allocate cost</button></div></td>
       </tr>)}</PaginatedTableBody>
     </table></div>

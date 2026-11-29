@@ -116,7 +116,7 @@ from .services.depreciation import (
     asset_recovery_summary,
     generate_depreciation_for_period,
 )
-from .services.payroll import generate_payroll_for_period
+from .services.payroll import generate_payroll_for_period, payroll_employees_for_period
 from .services.salary_payments import (
     create_deduction_liability,
     ensure_salary_expense,
@@ -250,6 +250,18 @@ class AccountingPeriodViewSet(viewsets.ModelViewSet):
     serializer_class = AccountingPeriodSerializer
     permission_classes = (FinancePermission,)
     queryset = AccountingPeriod.objects.select_related("closed_by")
+
+    @action(detail=True, methods=["get"], url_path="payroll-employees")
+    def payroll_employees(self, request, pk=None):
+        employees = payroll_employees_for_period(self.get_object())
+        return Response([
+            {
+                "id": employee.pk,
+                "display_name": employee.display_name,
+                "employee_number": employee.employee_number,
+            }
+            for employee in employees
+        ])
 
     @action(detail=True, methods=["post"], url_path="generate-payroll")
     def generate_payroll(self, request, pk=None):
