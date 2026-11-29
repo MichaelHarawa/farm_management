@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:flock": "node --experimental-strip-types --test --test-isolation=none tests/flock-reconciliation.test.mjs"
+    "test:flock": "node --experimental-strip-types --test --test-isolation=none tests/flock-reconciliation.test.mjs",
+    "test:batch-quantity": "node --experimental-strip-types --test --test-isolation=none tests/batch-quantity.test.mjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.4.0",

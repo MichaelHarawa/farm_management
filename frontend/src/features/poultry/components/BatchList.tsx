@@ -22,6 +22,7 @@ import {
   markPoultryBatchDelivered,
 } from "../api/batch-mutations";
 import type { PoultryBatch } from "../types";
+import { getBatchQuantityDisplay } from "../utils/batch-quantity";
 import {
   deliverySchema,
   type DeliveryFormValues,
@@ -158,6 +159,7 @@ export function BatchList({ batches, addBatchAction }: BatchListProps) {
       "Batch ID",
       "Bird Type",
       "Quantity",
+      "Quantity basis",
       "Booking Date",
       "Expected Delivery",
       "Entry Date",
@@ -170,7 +172,8 @@ export function BatchList({ batches, addBatchAction }: BatchListProps) {
       return [
         batch.batch_id,
         formatBirdType(batch.bird_type),
-        batch.quantity.toString(),
+        getBatchQuantityDisplay(batch).quantity.toString(),
+        getBatchQuantityDisplay(batch).label,
         formatDate(batch.booking_date),
         formatDate(batch.estimated_chick_arrival_date),
         formatDate(batch.entry_date),
@@ -281,7 +284,7 @@ export function BatchList({ batches, addBatchAction }: BatchListProps) {
             subtitle: `${formatBirdType(batch.bird_type)} cycle`,
             badge: <span className={`rounded-full px-2 py-1 text-[0.65rem] font-bold uppercase ${getStatusPillClass(batch, isMature)}`}>{getStatusLabel(batch, isMature)}</span>,
             fields: [
-              { label: "Flock", value: batch.quantity.toLocaleString() },
+              { label: getBatchQuantityDisplay(batch).label, value: getBatchQuantityDisplay(batch).quantity.toLocaleString() },
               { label: isBooked ? "Expected delivery" : "Placement", value: formatDate(isBooked ? batch.estimated_chick_arrival_date : batch.entry_date) },
               { label: "Maturity", value: formatDate(batch.expected_maturity_date) },
               { label: "Timing", value: isBooked ? "Projected after arrival" : isDelivered ? "Add batch details" : isMature ? "Maturity reached" : `${daysToMaturity} days remaining` },
@@ -343,7 +346,10 @@ export function BatchList({ batches, addBatchAction }: BatchListProps) {
 
                   <td className="min-w-48 px-6 py-5">
                     <p className="font-display text-3xl font-bold leading-none text-[var(--navy)]">
-                      {batch.quantity.toLocaleString()}
+                      {getBatchQuantityDisplay(batch).quantity.toLocaleString()}
+                    </p>
+                    <p className="mt-2 text-xs font-bold uppercase tracking-[0.12em] text-[var(--navy-muted)]">
+                      {getBatchQuantityDisplay(batch).label}
                     </p>
                     <div className="mt-3 h-2 w-32 overflow-hidden rounded-full bg-[var(--surface-cream-soft)]">
                       <div className="h-full w-full rounded-full bg-[var(--gold)]" />
@@ -561,7 +567,7 @@ function getDefaultDeliveryValues(batch: PoultryBatch): DeliveryFormValues {
       entryDate,
       DEFAULT_MATURITY_DAYS
     ),
-    quantity: batch.quantity || 1,
+    quantity: getBatchQuantityDisplay(batch).quantity || 1,
   };
 }
 
@@ -776,8 +782,8 @@ function BatchRecordModal({ batch, onClose }: BatchRecordModalProps) {
                 value={`${formatBirdType(batch.bird_type)} cycle`}
               />
               <BatchDetailField
-                label={isBooked ? "Booked Chicks" : "Initial Birds"}
-                value={batch.quantity.toLocaleString()}
+                label={getBatchQuantityDisplay(batch).label}
+                value={getBatchQuantityDisplay(batch).quantity.toLocaleString()}
               />
               <BatchDetailField
                 label={isBooked ? "Booking" : "Placement"}
