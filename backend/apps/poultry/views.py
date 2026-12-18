@@ -35,9 +35,9 @@ from apps.poultry.services.feed_metrics import (
     sell_by_recommendation,
 )
 from apps.poultry.services.growth import (
-    compute_growth_series,
     get_broiler_strain_for_batch,
-    latest_growth_status,
+    growth_series_point,
+    growth_status,
 )
 from apps.poultry.services.dashboard import poultry_dashboard
 from apps.poultry.services.stock_taking import record_stock_take
@@ -47,7 +47,6 @@ from apps.poultry.services.operations import (register_batch, mark_delivered as 
 from .models import(
     Batch,
     BatchStatus,
-    BatchWeightSample,
     InputCosts,
     Sales,
     Mortality,
@@ -422,14 +421,16 @@ class BatchViewset(mixins.CreateModelMixin, mixins.ListModelMixin, mixins.Retrie
         poultry_batch = self.get_object()
 
         if request.method == "GET":
-            samples = poultry_batch.weight_samples.all().order_by("sampled_at")
+            samples = poultry_batch.weight_samples.select_related("created_by").order_by("sampled_at", "pk")
             ser = self.get_serializer(samples, many=True)
+            strain = get_broiler_strain_for_batch(poultry_batch)
+            statuses = [growth_status(sample, strain) for sample in samples]
             return Response(
                 {
                     "samples": ser.data,
-                    "latest_status": latest_growth_status(poultry_batch),
-                    "strain": get_broiler_strain_for_batch(poultry_batch),
-                    "series": compute_growth_series(poultry_batch),
+                    "latest_status": statuses[-1] if statuses else None,
+                    "strain": strain,
+                    "series": [growth_series_point(row) for row in statuses],
                 },
                 status=status.HTTP_200_OK,
             )

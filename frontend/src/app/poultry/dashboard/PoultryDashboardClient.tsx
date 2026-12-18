@@ -154,7 +154,13 @@ export default function PoultryDashboardClient({ dashboard }: Props) {
         <section className="rounded-xl border border-red-200 bg-red-50/70 p-5">
           <h2 className="text-lg font-extrabold">Needs attention</h2>
           <div className="mt-3 grid gap-2">
-            {dashboard.alerts.map((alert) => <Link key={alert.batch + alert.message} href={"/poultry/batches/" + alert.batch} className="rounded-lg bg-white/70 p-3 text-sm"><strong>{alert.batch_id}</strong> · {alert.message}</Link>)}
+            {dashboard.alerts.map((alert) => (
+              <Link key={alert.batch + alert.message}
+                href={`/poultry/batches/${alert.batch}${alert.tab === "growth" ? "?tab=growth" : ""}`}
+                className="rounded-lg bg-white/70 p-3 text-sm">
+                <strong>{alert.batch_id}</strong> · {alert.message}
+              </Link>
+            ))}
           </div>
         </section>
       ) : null}

@@ -105,6 +105,10 @@ class BatchSerializer(serializers.ModelSerializer):
 
 class BatchWeightSampleSerializer(serializers.ModelSerializer):
     created_by_name = serializers.SerializerMethodField()
+    individual_weights_g = serializers.ListField(
+        child=serializers.IntegerField(min_value=1, max_value=2147483647),
+        required=False, allow_empty=False,
+    )
 
     class Meta:
         model = BatchWeightSample
@@ -115,6 +119,9 @@ class BatchWeightSampleSerializer(serializers.ModelSerializer):
             "sampled_at",
             "sample_size",
             "average_weight_g",
+            "individual_weights_g",
+            "min_weight_g",
+            "max_weight_g",
             "notes",
             "reported_by_name",
             "created_at",
@@ -122,6 +129,13 @@ class BatchWeightSampleSerializer(serializers.ModelSerializer):
             "created_by",
             "created_by_name",
         )
+        extra_kwargs = {
+            "age_in_days": {"read_only": True},
+            "sample_size": {"required": False, "min_value": 1},
+            "average_weight_g": {"required": False, "min_value": 1},
+            "min_weight_g": {"min_value": 1},
+            "max_weight_g": {"min_value": 1},
+        }
         read_only_fields = (
             "id",
             "batch",

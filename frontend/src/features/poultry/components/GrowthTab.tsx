@@ -1,143 +1,236 @@
 "use client";
 
-import { formatNumber } from "../utils/formatters";
-import type { PoultryBatch, WeightSamplesResponse } from "../types";
+import { useState } from "react";
 import { MobileRecordList } from "@/components/ui/MobileRecordList";
 import { PaginatedTableBody } from "@/components/ui/PaginatedTableBody";
+import { formatNumber } from "../utils/formatters";
+import type {
+  GrowthSeverity, PoultryBatch, WeightSamplesResponse, WeightSampleStatus, WeightSpread,
+} from "../types";
 
 type GrowthTabProps = {
   batch: PoultryBatch;
   weightSamplesResp: WeightSamplesResponse | null;
   onWeighIn: () => void;
-  refreshSamples?: () => Promise<void>;
+  notice: string;
+  refreshSamples: () => Promise<void>;
 };
 
-export function GrowthTab({
-  batch,
-  weightSamplesResp,
-  onWeighIn,
-}: GrowthTabProps) {
-  const strain = weightSamplesResp?.strain ?? (batch.bird_type === "broilers" ? (batch.broiler_strain || "ross308") : "n/a");
-  const status = weightSamplesResp?.latest_status ?? null;
-  const series = weightSamplesResp?.series ?? [];
+const farmTime = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
+  timeZone: "Africa/Blantyre",
+});
 
-  const hasData = series.length > 0;
+function rangeText(spread: WeightSpread | null) {
+  return spread ? `${formatNumber(spread.min_g)}–${formatNumber(spread.max_g)} g` : "—";
+}
+
+function percent(value: number | null | undefined) {
+  return value == null ? "—" : `${formatNumber(value)}%`;
+}
+
+function Badge({ severity, spread }: { severity: GrowthSeverity; spread: WeightSpread | null }) {
+  const limited = severity === "ok" && spread?.cv_percent == null;
+  return (
+    <span className={`inline-flex rounded-full px-3 py-1 text-xs font-extrabold uppercase tracking-wide ${
+      limited ? "bg-slate-100 text-slate-700" : severityBadgeClass(severity)
+    }`}>
+      {limited ? "Limited data" : severity === "action" ? "Action needed" : severity}
+    </span>
+  );
+}
+
+function Readings({ weights, spread }: { weights?: number[] | null; spread: WeightSpread | null }) {
+  const [open, setOpen] = useState(false);
+  if (!weights?.length) return null;
+  const sorted = open ? weights.map((grams, index) => ({ grams, position: index + 1 }))
+    .sort((a, b) => a.grams - b.grams) : [];
+  return (
+    <details className="mt-2 text-sm" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="cursor-pointer font-bold text-[var(--navy)]">Individual readings ({weights.length})</summary>
+      <p className="mt-2 text-xs text-slate-600">Numbers refer to entry order. Light and heavy are relative to the sample average.</p>
+      <ul className="mt-2 flex max-h-48 flex-wrap gap-1.5 overflow-auto text-xs tabular-nums">
+        {sorted.map(({ grams, position }, index) => {
+          const light = index < (spread?.below_count ?? 0);
+          const heavy = index >= sorted.length - (spread?.above_count ?? 0);
+          return (
+            <li key={position} className={`rounded-md p-2 ${light ? "bg-amber-100 text-amber-950" :
+              heavy ? "bg-blue-100 text-blue-950" : "bg-slate-100 text-slate-700"}`}>
+              #{position} · <strong>{formatNumber(grams)} g</strong>{light ? " · Light" : heavy ? " · Heavy" : ""}
+            </li>
+          );
+        })}
+      </ul>
+    </details>
+  );
+}
+
+function Distribution({ spread, count }: { spread: WeightSpread | null; count: number }) {
+  if (!spread) {
+    return <p className="mt-3 text-sm text-slate-600">
+      {count === 1 ? "One bird was weighed. Spread cannot be measured." : "Only an average was recorded. The range and uniformity are unknown."}
+    </p>;
+  }
+  const groups = [
+    { name: "Light", count: spread.below_count, color: "bg-amber-500" },
+    { name: "Within ±10%", count: spread.within_count, color: "bg-emerald-700" },
+    { name: "Heavy", count: spread.above_count, color: "bg-blue-500" },
+  ];
+  return (
+    <>
+      <dl className="mt-3 flex flex-wrap gap-x-6 gap-y-3 text-sm">
+        <div><dt>Range</dt><dd className="text-lg font-extrabold">{rangeText(spread)}</dd></div>
+        <div><dt>Median</dt><dd className="text-lg font-extrabold">{spread.median_g == null ? "—" : `${formatNumber(spread.median_g)} g`}</dd></div>
+        <div><dt>Variation (CV)</dt><dd className="text-lg font-extrabold">{percent(spread.cv_percent)}</dd></div>
+      </dl>
+      {spread.uniformity_percent == null ? (
+        <p className="mt-3 text-sm text-slate-600">Only the average and limits were recorded. The number of light or heavy birds is unknown.</p>
+      ) : (
+        <div className="mt-4 border-t border-[var(--line)] pt-3 text-sm">
+          <p><strong>{percent(spread.uniformity_percent)} uniformity</strong> · {spread.within_count} of {count} within 10% of the average</p>
+          <div aria-hidden="true" className="my-3 flex h-3 overflow-hidden rounded-full">
+            {groups.map((group) => (
+              <div key={group.name} className={group.color} style={{ width: `${100 * (group.count ?? 0) / count}%` }} />
+            ))}
+          </div>
+          <div className="flex flex-wrap justify-between gap-2 text-xs">
+            {groups.map((group) => (
+              <span key={group.name} className="inline-flex items-center gap-1.5">
+                <span className={`size-2 rounded-full ${group.color}`} />
+                {group.name} <strong>{group.count}</strong>
+              </span>
+            ))}
+          </div>
+          {spread.over_15_pct_below_target_count != null && (
+            <p className="mt-3"><strong>{spread.over_15_pct_below_target_count} of {count}</strong> weighed more than 15% below the age target.</p>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+function LatestSample({ status, weights }: {
+  status: NonNullable<WeightSampleStatus>; weights?: number[] | null;
+}) {
+  return (
+    <section className="grid gap-5 rounded-xl border border-[var(--line)] bg-white p-4 sm:p-5 lg:grid-cols-2">
+      <div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="font-extrabold">Latest weigh-in</h4>
+          <Badge severity={status.severity} spread={status.spread} />
+        </div>
+        <p className="mt-1 text-sm text-slate-600">
+          {farmTime.format(new Date(status.sampled_at))} · Day {status.age_in_days} · {status.sample_size} weighed
+        </p>
+        <p className="mt-3 text-sm">
+          <strong className="text-2xl tracking-tight">{formatNumber(status.average_weight_g)} g</strong> average
+          {status.target_weight_g != null && ` · Target ${formatNumber(status.target_weight_g)} g (${percent(status.deviation_percent)})`}
+        </p>
+        <p className="mt-3 text-sm font-bold">{status.message}</p>
+        <ul className="mt-2 list-disc space-y-1 pl-5 text-sm leading-5 text-slate-600">
+          {status.recommended_actions.map((action) => <li key={action}>{action}</li>)}
+        </ul>
+      </div>
+      <div className="border-t border-[var(--line)] pt-4 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-5">
+        <h4 className="font-extrabold">Weight spread</h4>
+        <Distribution spread={status.spread} count={status.sample_size} />
+        <Readings weights={weights} spread={status.spread} />
+      </div>
+    </section>
+  );
+}
+
+export function GrowthTab({ batch, weightSamplesResp, onWeighIn, notice, refreshSamples }: GrowthTabProps) {
+  const status = weightSamplesResp?.latest_status;
+  const series = [...(weightSamplesResp?.series ?? [])].reverse();
+  const weights = new Map(weightSamplesResp?.samples.map((sample) => [sample.id, sample.individual_weights_g]));
+  const strain = weightSamplesResp?.strain ?? batch.broiler_strain;
+  const canRecord = ["active", "mature", "selling"].includes(batch.status);
 
   return (
-    <div className="mt-6 grid gap-6">
-      <div className="grid gap-4 sm:flex sm:items-center sm:justify-between">
-        <div className="min-w-0">
-          <p className="text-xs font-extrabold uppercase tracking-[0.16em] text-[#747b8d]">
-            Growth tracking • {formatLabelStrain(strain)}
-          </p>
-          <h3 className="mt-1 text-2xl font-extrabold tracking-tight">Live weight vs target curve</h3>
-        </div>
-        <button
-          type="button"
-          onClick={onWeighIn}
-          className="inline-flex min-h-11 w-full items-center justify-center rounded-xl bg-[#151f36] px-4 py-2 text-xs font-extrabold uppercase tracking-[0.12em] text-white transition hover:bg-[#22345f] sm:w-auto sm:rounded-full"
-        >
-          Record weigh-in
-        </button>
+    <div className="mt-6 grid gap-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3 className="text-xl font-extrabold tracking-tight">
+          Weigh-ins {batch.bird_type === "broilers" && `· ${formatLabelStrain(strain || "ross308")}`}
+        </h3>
+        {canRecord && (
+          <button type="button" onClick={onWeighIn}
+            className="min-h-11 rounded-xl bg-[#151f36] px-4 py-2 text-xs font-extrabold uppercase tracking-wider text-white hover:bg-[#22345f]">
+            Record weigh-in
+          </button>
+        )}
       </div>
-
-      {!hasData ? (
-        <div className="rounded-lg border border-dashed border-[#ddd7c9] bg-white/60 p-6 text-sm text-[#747b8d]">
-          No weight samples yet. Click “Record weigh-in” to start comparing against the
-          {batch.bird_type === "broilers" ? " selected broiler strain target curve" : " expected growth for this species"}.
+      {notice && <p role="status" className="text-sm">{notice}</p>}
+      {!weightSamplesResp ? (
+        <div className="text-sm">
+          {!notice && "Weigh-ins are unavailable. "}
+          <button type="button" className="font-bold underline" onClick={refreshSamples}>Reload weigh-ins</button>
         </div>
+      ) : !status ? (
+        <p className="rounded-lg border border-dashed border-[var(--line)] bg-white/60 p-5 text-sm">
+          No weigh-ins yet. Record individual weights to check how evenly the birds are growing.
+        </p>
       ) : (
-        <div className="grid gap-6 lg:grid-cols-5">
-          <div className="lg:col-span-3">
+        <>
+          <LatestSample key={status.sample_id} status={status} weights={weights.get(status.sample_id)} />
+          <div>
+            <h4 className="mb-3 font-extrabold">Weigh-in history</h4>
             <MobileRecordList
               pageSize={8}
               itemLabel="weight samples"
               emptyMessage="No weight samples have been recorded."
-              records={series.map((point, index) => ({
-                key: `${point.age_in_days}-${index}`,
-                title: `Day ${formatNumber(point.age_in_days)}`,
-                badge: <span className={`inline-flex rounded-full px-2.5 py-1 text-[0.65rem] font-extrabold uppercase tracking-[0.08em] ${severityBadgeClass(point.severity)}`}>{point.severity}</span>,
+              records={series.map((point) => ({
+                key: point.sample_id,
+                title: `Day ${point.age_in_days} · ${point.sample_size} weighed`,
+                subtitle: farmTime.format(new Date(point.sampled_at)),
+                badge: <Badge severity={point.severity} spread={point.spread} />,
                 fields: [
-                  { label: "Actual", value: `${formatNumber(point.actual_g)} g` },
+                  { label: "Average", value: `${formatNumber(point.actual_g)} g` },
+                  { label: "Range", value: rangeText(point.spread) },
                   { label: "Target", value: point.target_g ? `${formatNumber(point.target_g)} g` : "—" },
-                  { label: "Deviation", value: point.deviation_pct != null ? `${point.deviation_pct.toFixed(1)}%` : "—" },
+                  { label: "Deviation", value: percent(point.deviation_pct) },
+                  { label: "CV", value: percent(point.spread?.cv_percent) },
+                  { label: "Uniformity", value: percent(point.spread?.uniformity_percent) },
                 ],
+                actions: <Readings weights={weights.get(point.sample_id)} spread={point.spread} />,
               }))}
             />
-            <div className="hidden overflow-auto rounded-xl border border-[#ddd7c9] bg-white p-4 md:block">
-              <table className="min-w-[620px] w-full text-sm">
+            <div className="hidden overflow-auto rounded-xl border border-[var(--line)] bg-white px-4 md:block">
+              <table className="w-full min-w-[800px] text-right text-sm tabular-nums">
                 <thead>
-                  <tr className="border-b text-left text-[#747b8d]">
-                    <th className="py-2 pr-3">Age (d)</th>
-                    <th className="py-2 pr-3 text-right">Actual (g)</th>
-                    <th className="py-2 pr-3 text-right">Target (g)</th>
-                    <th className="py-2 pr-3 text-right">Deviation</th>
-                    <th className="py-2">Status</th>
+                  <tr className="border-b text-slate-600">
+                    <th className="py-3 text-left">Weigh-in</th>
+                    <th>Birds</th><th>Average</th><th>Range</th><th>Target</th>
+                    <th>Deviation</th><th>CV</th><th>Uniformity</th><th>Status</th>
                   </tr>
                 </thead>
-                <PaginatedTableBody columnCount={5} itemLabel="weight samples">
-                  {series.map((p, idx) => (
-                    <tr key={idx} className="border-b last:border-0">
-                      <td className="py-2 pr-3 font-semibold">{formatNumber(p.age_in_days)}</td>
-                      <td className="py-2 pr-3 text-right font-extrabold">{formatNumber(p.actual_g)}</td>
-                      <td className="py-2 pr-3 text-right text-[#747b8d]">{p.target_g ? formatNumber(p.target_g) : "—"}</td>
-                      <td className={`py-2 pr-3 text-right font-extrabold ${p.deviation_pct != null && p.deviation_pct < 0 ? "text-[#b24a43]" : "text-[#151926]"}`}>
-                        {p.deviation_pct != null ? `${p.deviation_pct.toFixed(1)}%` : "—"}
+                <PaginatedTableBody columnCount={9} itemLabel="weight samples">
+                  {series.map((point) => (
+                    <tr key={point.sample_id} className="border-b last:border-0">
+                      <td className="max-w-52 py-3 text-left">
+                        <strong>Day {point.age_in_days}</strong> · {farmTime.format(new Date(point.sampled_at))}
+                        <Readings weights={weights.get(point.sample_id)} spread={point.spread} />
                       </td>
-                      <td className="py-2">
-                        <span className={`inline-block rounded px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-[0.1em] ${severityBadgeClass(p.severity)}`}>
-                          {p.severity}
-                        </span>
-                      </td>
+                      <td>{point.sample_size}</td>
+                      <td className="font-bold">{formatNumber(point.actual_g)} g</td>
+                      <td>{rangeText(point.spread)}</td>
+                      <td>{point.target_g ? `${formatNumber(point.target_g)} g` : "—"}</td>
+                      <td>{percent(point.deviation_pct)}</td>
+                      <td>{percent(point.spread?.cv_percent)}</td>
+                      <td>{percent(point.spread?.uniformity_percent)}</td>
+                      <td><Badge severity={point.severity} spread={point.spread} /></td>
                     </tr>
                   ))}
                 </PaginatedTableBody>
               </table>
             </div>
           </div>
-
-          <div className="lg:col-span-2">
-            <div className="rounded-xl border border-[#ddd7c9] bg-white p-5">
-              <p className="text-xs font-extrabold uppercase tracking-[0.16em] text-[#747b8d]">Latest status</p>
-              {!status ? (
-                <p className="mt-3 text-sm text-[#747b8d]">No status available yet.</p>
-              ) : (
-                <div className="mt-3 space-y-3">
-                  <div>
-                    <div className="text-3xl font-extrabold tracking-tighter">
-                      {formatNumber(status.average_weight_g)} <span className="text-base font-semibold text-[#747b8d]">g</span>
-                    </div>
-                    <div className="mt-1 text-sm">
-                      Day {formatNumber(status.age_in_days)} • {status.sample_size} birds weighed
-                    </div>
-                  </div>
-
-                  <div>
-                    <div className={`inline-flex rounded px-3 py-1 text-xs font-extrabold uppercase tracking-[0.12em] ${
-                      status.severity === "urgent" ? "bg-[#b24a43] text-white" :
-                      status.severity === "action" ? "bg-[#a66b00] text-white" :
-                      status.severity === "watch" ? "bg-[#e1aa3f] text-[#151926]" :
-                      "bg-[#4e8b61] text-white"
-                    }`}>
-                      {status.severity.toUpperCase()}
-                    </div>
-                    <p className="mt-2 text-sm leading-6 text-[#151926]">{status.message}</p>
-                  </div>
-
-                  <ul className="mt-3 list-disc pl-5 text-sm text-[#747b8d]">
-                    {status.recommended_actions.map((a, i) => (
-                      <li key={i}>{a}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
+        </>
       )}
-
-      <p className="text-[11px] text-[#747b8d]">
-        Target curves: Ross 308 / Cobb 500 (day 0–42). For non-broilers the system records samples but does not compare against a standard curve.
+      <p className="text-xs leading-5 text-slate-600">
+        Times use Africa/Blantyre. CV is the sample standard deviation divided by the mean, expressed as a percentage. Higher values mean more variation.
+        {batch.bird_type === "broilers" && " Targets use 2022 as-hatched weights for days 0–42."}
       </p>
     </div>
   );

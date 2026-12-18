@@ -33,6 +33,7 @@ import { AddMortalityForm } from "./AddMortalityForm";
 import { AddFeedUsageForm } from "./AddFeedUsageForm";
 import { AddVaccinationForm } from "./AddVaccinationForm";
 import { AddWeightSampleForm } from "./AddWeightSampleForm";
+import { getBatchWeightSamples } from "../api/weight-sample-mutations";
 import { GrowthTab } from "./GrowthTab";
 import { StockTakingTab } from "./StockTakingTab";
 import { saleSellingCostTotal } from "../utils/selling-costs";
@@ -503,6 +504,18 @@ export function BatchDetailView({
   const [weightSamplesResp, setWeightSamplesResp] = useState<import("../types").WeightSamplesResponse | null>(
     weightSamplesResponse ?? null
   );
+  const [growthNotice, setGrowthNotice] = useState("");
+
+  async function refreshSamples(saved = false) {
+    setGrowthNotice(saved ? "Weigh-in saved. Updating growth status…" : "Loading weigh-ins…");
+    try {
+      setWeightSamplesResp(await getBatchWeightSamples(batch.id));
+      setGrowthNotice("");
+    } catch {
+      setWeightSamplesResp(null);
+      setGrowthNotice(saved ? "Weigh-in saved. Reload to see the new status." : "Could not load weigh-ins.");
+    }
+  }
 
   const metrics = useMemo(() => {
     const recordedInputCosts = inputCosts.reduce(
@@ -871,16 +884,8 @@ export function BatchDetailView({
               batch={batch}
               weightSamplesResp={weightSamplesResp}
               onWeighIn={() => openOperationalModal("weight-sample-form")}
-              refreshSamples={async () => {
-                // lightweight client refresh - must use client-safe module
-                try {
-                  const mod = await import("../api/weight-sample-mutations");
-                  const fresh = await mod.getBatchWeightSamples(batch.id);
-                  setWeightSamplesResp(fresh);
-                } catch {
-                  // ignore - next load will refetch server-side
-                }
-              }}
+              notice={growthNotice}
+              refreshSamples={() => refreshSamples()}
             />
           ) : null}
         </div>
@@ -954,21 +959,14 @@ export function BatchDetailView({
       <DetailModal
         isOpen={openModal === "weight-sample-form"}
         label="Weigh-in"
-        title="Record flock average weight"
+        title="Record bird weights"
         onClose={() => setOpenModal(null)}
       >
         <AddWeightSampleForm
           batchId={batch.id}
-          defaultAge={metrics.dayOfCycle}
-          onSuccess={async () => {
+          onSuccess={() => {
             setOpenModal(null);
-            try {
-              const mod = await import("../api/weight-sample-mutations");
-              const fresh = await mod.getBatchWeightSamples(batch.id);
-              setWeightSamplesResp(fresh);
-            } catch {
-              // swallow; next navigation will fetch
-            }
+            void refreshSamples(true);
           }}
         />
       </DetailModal>
@@ -1037,7 +1035,7 @@ function getPageHeader(activeTab: BatchDetailTab, batch: PoultryBatch) {
   if (activeTab === "growth") {
     return {
       title: "Growth tracking",
-      description: "Record weigh-ins and compare against Ross 308 / Cobb 500 target curves.",
+      description: "Check individual weights, sample uniformity and progress against the age target.",
       actionLabel: undefined,
     };
   }

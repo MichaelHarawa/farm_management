@@ -30,9 +30,9 @@ from apps.poultry.models import (
 )
 from apps.poultry.services.feed_metrics import bird_days_between, live_birds_at
 from apps.poultry.services.growth import (
-    build_growth_alert,
     get_broiler_strain_for_batch,
     get_target_weight_g,
+    growth_status,
 )
 
 
@@ -109,24 +109,7 @@ def _latest_growth(batch, samples: list) -> dict | None:
     if not samples:
         return None
     sample = max(samples, key=lambda row: (row.sampled_at, row.pk))
-    strain = get_broiler_strain_for_batch(batch)
-    target = get_target_weight_g(sample.age_in_days, strain)
-    alert = build_growth_alert(
-        sample.age_in_days,
-        sample.average_weight_g,
-        target,
-        sample.sample_size,
-    )
-    return {
-        "sampled_at": sample.sampled_at,
-        "sample_size": sample.sample_size,
-        "age_in_days": sample.age_in_days,
-        "average_weight_g": sample.average_weight_g,
-        "target_weight_g": target,
-        "deviation_percent": round(alert.deviation_pct, 2) if alert.deviation_pct is not None else None,
-        "severity": alert.severity,
-        "message": alert.message,
-    }
+    return growth_status(sample, get_broiler_strain_for_batch(batch))
 
 
 def _cost_category(label: str, source_type: str = "") -> str:
@@ -440,8 +423,16 @@ def poultry_dashboard(filters=None) -> dict:
         if row["mortality_period"] and mortality_denominator:
             if _percentage(row["mortality_period"], mortality_denominator) >= Decimal("5.00"):
                 alerts.append({"batch": row["id"], "batch_id": row["batch_id"], "message": "Period mortality needs review."})
-        if row["status"] in PRODUCTION_STATUSES and row["latest_growth"] is None:
-            alerts.append({"batch": row["id"], "batch_id": row["batch_id"], "message": "No weight sample exists in the selected period."})
+        if row["status"] in PRODUCTION_STATUSES:
+            latest = row["latest_growth"]
+            if latest is None or latest["severity"] != "ok":
+                alerts.append({
+                    "batch": row["id"], "batch_id": row["batch_id"], "tab": "growth",
+                    "message": (
+                        f"{latest['severity'].capitalize()} · {latest['message']}" if latest
+                        else "No weight sample exists in the selected period."
+                    ),
+                })
 
     return {
         "generated_at": now,

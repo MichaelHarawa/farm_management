@@ -156,6 +156,25 @@ def record_treatment(*, batch_id, created_by, **data):
 @transaction.atomic
 def record_weight(*, batch_id, created_by, **data):
     from .feed_metrics import live_birds_at
+    weights = data.get("individual_weights_g")
+    if weights is not None:
+        if not isinstance(weights, list) or not weights or any(
+            type(w) is not int or not 1 <= w <= 2147483647 for w in weights
+        ):
+            raise ValidationError({"individual_weights_g": "Enter positive whole grams for each bird."})
+        measured = {
+            "sample_size": len(weights),
+            "average_weight_g": BatchWeightSample.rounded_mean(sum(weights), len(weights)),
+            "min_weight_g": min(weights),
+            "max_weight_g": max(weights),
+        }
+        for field, value in measured.items():
+            if field in data and data[field] != value:
+                raise ValidationError({field: "Value does not match the individual readings."})
+        data.update(measured)
+    elif "average_weight_g" not in data or "sample_size" not in data:
+        raise ValidationError({"average_weight_g": "Enter individual weights or both average and bird count."})
+
     lock_periods(data["sampled_at"])
     batch = Batch.objects.select_for_update().get(pk=batch_id)
     data["age_in_days"] = validate_event(batch, data["sampled_at"], "sampled_at")

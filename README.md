@@ -54,7 +54,7 @@ The system currently focuses on poultry production with integrated farm-wide fin
 - Batch registration, status lifecycle (booked → planned → delivered → active → selling → closed)
 - Input costs, sales (with payment tracking and balances), mortality, feed usage, vaccinations
 - Automatic live-bird reconciliation and closure rules
-- Growth tracking with Ross 308 / Cobb 500 target curves + severity alerts
+- Growth tracking with individual weights, uniformity, Ross 308 and Cobb 500 targets, and dashboard alerts
 - Flock dashboard with filters, status pie, bars for birds by type, sales, mortality, feed
 
 ### Finance & Accounting Module
@@ -241,6 +241,16 @@ Backend also supports `SECRET_KEY`, `DEBUG`, etc. via `python-decouple`.
 
 See the in-app guides at `/poultry/guides` for step-by-step operational instructions.
 
+### Checking uneven growth
+
+Open a batch in the web app and choose **Growth → Record weigh-in**. Enter individual weights in whole grams, separated by spaces or new lines. The numbers beside saved readings identify their original entry order within that sample. They do not track a bird across different dates.
+
+For example, the ten illustrative readings `330 765 770 780 785 795 795 800 804 1266` average 789 g, exactly the Ross 308 target on day 18. Eight birds fall within 10% of the mean, but the sample coefficient of variation is 28.01%. The spread triggers **Action needed** even though the average matches the target.
+
+If only a measured average and count are available, use **Average and count** and include both range limits if known. The system can flag extreme limits but leaves the median, CV and uniformity unknown. Older records and the existing offline mobile workflow remain compatible with average-only entry.
+
+Migration `poultry.0038_weight_sample_distribution` adds nullable measurement fields. The web API accepts `individual_weights_g` or the existing `sample_size` and `average_weight_g` with optional `min_weight_g` and `max_weight_g`. The server derives age from the event and placement dates. Targets for days 0–42 use the 2022 as-hatched tables from [Ross](https://aa-intl.aviagen.com/assets/Tech_Center/Ross_Broiler/RossxRoss308-BroilerPerformanceObjectives2022-EN.pdf#page=4) and [Cobb](https://www.cobbgenetics.com/assets/Cobb-Files/2022-Cobb500-Broiler-Performance-Nutrition-Supplement.pdf#page=4). This recalculates historical comparisons without changing the recorded weights.
+
 ---
 
 ## API Overview
@@ -277,6 +287,7 @@ Full details and worked examples are documented in the current root README (sect
 ```powershell
 cd frontend
 npm run lint
+npm run test:growth
 npx tsc --noEmit
 npm run build
 ```

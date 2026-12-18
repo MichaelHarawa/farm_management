@@ -90,13 +90,19 @@ export default function PoultryGuidesPage() {
               <span className="text-xs font-normal text-[#747b8d] group-open:hidden">Click to expand</span>
             </summary>
             <div className="mt-4 text-[#747b8d] space-y-2">
-              <p>Weigh a sample of birds (8–10 minimum) at a known age. The system compares against Ross 308 / Cobb 500 curves and shows:</p>
+              <p>In Growth, choose Record weigh-in and enter one weight per bird in whole grams. Pick birds at random from several areas of the house at a consistent time of day. Ten readings can reveal a problem, but may poorly represent a large flock.</p>
               <ul className="list-disc pl-5">
-                <li>Deviation % from target</li>
-                <li>Severity badge (ok / watch / action / urgent)</li>
-                <li>Recommended actions</li>
+                <li>The sample average is compared with the as-hatched target for the broiler strain on days 0–42. A shortfall over 3%, 8% or 15% triggers Watch, Action or Urgent, respectively.</li>
+                <li>Uniformity is the share within ±10% of the sample average. Open Individual readings to see which entries were light or heavy. The median is the middle weight after sorting.</li>
+                <li>The coefficient of variation (CV) measures spread relative to the average. A CV of at least 10% or uniformity below 60% triggers Watch. A CV of at least 12% triggers Action.</li>
+                <li>If you only know the average and count, add the lightest and heaviest readings if available. A limit at least 20% from the average triggers Watch in this mode. A difference of at least 30% triggers Action in either mode.</li>
               </ul>
-              <p className="text-sm text-[#e1aa3f]">Early alerts help you intervene before losses grow.</p>
+              <p>The highest alert takes priority. These thresholds prompt a check. Verify the scale, reweigh unusual readings and repeat the sample before drawing conclusions about the flock.</p>
+              <p className="text-sm">
+                See the <a className="underline" href="https://aviagen-na.aviagen.com/assets/Tech_Center/Ross_Broiler/Aviagen-ROSS-Broiler-Handbook-EN.pdf#page=37">Ross weighing guide</a> and the
+                {" "}<a className="underline" href="https://aa-intl.aviagen.com/assets/Tech_Center/Ross_Broiler/RossxRoss308-BroilerPerformanceObjectives2022-EN.pdf#page=4">Ross 308</a> and
+                {" "}<a className="underline" href="https://www.cobbgenetics.com/assets/Cobb-Files/2022-Cobb500-Broiler-Performance-Nutrition-Supplement.pdf#page=4">Cobb 500</a> reference weights.
+              </p>
             </div>
           </details>
 

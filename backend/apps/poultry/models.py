@@ -825,11 +825,7 @@ class DrugsVaccination(SyncTrackedModel):
 
 
 class BatchWeightSample(SyncTrackedModel):
-    """Actual average weight samples taken from the flock at a known age.
-
-    Used to compare against breed-specific target curves (Ross 308 / Cobb 500)
-    and trigger urgent intervention alerts when the flock is under-performing.
-    """
+    """One weigh-in. Missing individual readings or range mean unknown spread."""
 
     batch = models.ForeignKey(
         Batch,
@@ -849,6 +845,9 @@ class BatchWeightSample(SyncTrackedModel):
     average_weight_g = models.PositiveIntegerField(
         help_text="Average live weight in grams."
     )
+    individual_weights_g = models.JSONField(null=True, blank=True)
+    min_weight_g = models.PositiveIntegerField(null=True, blank=True)
+    max_weight_g = models.PositiveIntegerField(null=True, blank=True)
     notes = models.TextField(blank=True, default="")
     reported_by_name = models.CharField(max_length=200)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -877,6 +876,21 @@ class BatchWeightSample(SyncTrackedModel):
             raise ValidationError(
                 {"sample_size": "Sample size must be greater than zero."}
             )
+        low, high = self.min_weight_g, self.max_weight_g
+        if low is None and high is None:
+            return
+        if low is None or high is None or not 0 < low <= self.average_weight_g <= high:
+            raise ValidationError({"min_weight_g": "Enter both limits with the average between them."})
+        # Both endpoints must occur at least once. Allow the mean to round to a whole gram.
+        n = self.sample_size
+        smallest_sum, largest_sum = (n - 1) * low + high, low + (n - 1) * high
+        if not self.rounded_mean(smallest_sum, n) <= self.average_weight_g <= self.rounded_mean(largest_sum, n):
+            raise ValidationError({"average_weight_g": "That average is impossible for this range and bird count."})
+
+    @staticmethod
+    def rounded_mean(total: int, count: int) -> int:
+        """Round positive half-grams up, matching the weigh-in preview."""
+        return (2 * total + count) // (2 * count)
 
 
 class FlockAdjustmentProposal(SyncTrackedModel):

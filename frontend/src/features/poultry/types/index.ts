@@ -314,16 +314,7 @@ export type PoultryDashboardBatch = {
   actual_period_result: string;
   feed_issued_period_kg: string;
   mortality_period: number;
-  latest_growth: {
-    sampled_at: string;
-    sample_size: number;
-    age_in_days: number;
-    average_weight_g: number;
-    target_weight_g: number | null;
-    deviation_percent: number | null;
-    severity: "ok" | "watch" | "action" | "urgent";
-    message: string;
-  } | null;
+  latest_growth: WeightSampleStatus;
 };
 
 export type PoultryDashboardResponse = {
@@ -391,7 +382,7 @@ export type PoultryDashboardResponse = {
   };
   cost_breakdown: Record<string, string>;
   batches: PoultryDashboardBatch[];
-  alerts: Array<{ batch: number; batch_id: string; message: string }>;
+  alerts: Array<{ batch: number; batch_id: string; message: string; tab?: "growth" }>;
 };
 
 export type PaginatedResponse<T> = {
@@ -510,6 +501,9 @@ export type PoultryWeightSample = {
   sampled_at: string;
   sample_size: number;
   average_weight_g: number;
+  individual_weights_g: number[] | null;
+  min_weight_g: number | null;
+  max_weight_g: number | null;
   notes: string;
   reported_by_name: string;
   created_at: string;
@@ -518,14 +512,31 @@ export type PoultryWeightSample = {
   created_by_name: string;
 };
 
+export type GrowthSeverity = "ok" | "watch" | "action" | "urgent";
+
+export type WeightSpread = {
+  min_g: number;
+  max_g: number;
+  median_g: number | null;
+  cv_percent: number | null;
+  uniformity_percent: number | null;
+  below_count: number | null;
+  within_count: number | null;
+  above_count: number | null;
+  over_15_pct_below_target_count: number | null;
+  severity: GrowthSeverity;
+};
+
 export type WeightSampleSeriesPoint = {
+  sample_id: number;
   age_in_days: number;
   sampled_at: string;
   actual_g: number;
   target_g: number | null;
   deviation_pct: number | null;
   sample_size: number;
-  severity: "ok" | "watch" | "action" | "urgent";
+  severity: GrowthSeverity;
+  spread: WeightSpread | null;
 };
 
 export type WeightSampleStatus = {
@@ -536,7 +547,9 @@ export type WeightSampleStatus = {
   sample_size: number;
   target_weight_g: number | null;
   deviation_percent: number | null;
-  severity: "ok" | "watch" | "action" | "urgent";
+  severity: GrowthSeverity;
+  mean_severity: GrowthSeverity | null;
+  spread: WeightSpread | null;
   message: string;
   recommended_actions: string[];
   strain: string;
@@ -550,10 +563,10 @@ export type WeightSamplesResponse = {
 };
 
 export type CreateWeightSamplePayload = {
-  age_in_days: number;
   sampled_at: string;
-  sample_size: number;
-  average_weight_g: number;
   notes?: string;
   reported_by_name: string;
-};
+} & (
+  | { individual_weights_g: number[] }
+  | { sample_size: number; average_weight_g: number; min_weight_g?: number; max_weight_g?: number }
+);

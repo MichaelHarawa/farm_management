@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "test:flock": "node --experimental-strip-types --test --test-isolation=none tests/flock-reconciliation.test.mjs",
+    "test:growth": "node --experimental-strip-types --test --test-isolation=none tests/weigh-in.test.mjs",
     "test:batch-quantity": "node --experimental-strip-types --test --test-isolation=none tests/batch-quantity.test.mjs"
   },
   "dependencies": {
