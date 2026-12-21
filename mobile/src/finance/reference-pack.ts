@@ -1,4 +1,4 @@
-/** Private reference-pack decoder/completeness proof. NO HTTP/SQLite/native grant. */
+/** Reference-pack wire validation and completeness proof. No offline grant. */
 import { z } from 'zod';
 import { instant, uuid, type StoreIdentity } from '../protocol';
 import { canonical } from '../db/repository';

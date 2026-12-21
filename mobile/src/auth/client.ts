@@ -1,6 +1,6 @@
 import { tokenPairSchema, type StoreIdentity } from '../protocol';
 import { byteLength } from '../sync/protocol';
-import { isFinancialReferencePath } from '../finance/reference-paths';
+import { isFinancialReferencePath, isReferencePackPath } from '../finance/reference-paths';
 import { financialStorageGrantPath, financialStorageOptions, mobileAccessBinding, type MobileAccessBinding } from '../finance/storage-transport';
 import { financialCommandRoot, financialCommandIdentity, financialCommandOptions, financialCommandResponseBytes,
   financialCommandStatusPath, financialCommandCapabilitiesPath, isFinancialCommandRequest } from '../finance/command-transport';
@@ -16,7 +16,7 @@ export interface CredentialStore {
   write(value: Credentials, isCurrent?: () => boolean): Promise<void>;
 }
 export type TransportOptions = { readonly financialReferences: 1 } | { readonly financialStorage: 1; readonly requestId: string } |
-  { readonly financialCommands: 1 };
+  { readonly financialCommands: 1 } | { readonly financialReferencePack: 1 };
 export type Transport = (path: string, body?: unknown, access?: string, options?: TransportOptions) => Promise<unknown>;
 export interface FinancialBoundHTTPRead { response: unknown; binding: MobileAccessBinding }
 export type FinancialStorageHTTPRead = FinancialBoundHTTPRead;
@@ -93,6 +93,12 @@ export class AuthClient {
     return this.authorizedRequest(path, undefined, { financialReferences: 1 });
   }
 
+  async readReferencePack(path: string, identity: StoreIdentity): Promise<FinancialBoundHTTPRead> {
+    if (!isReferencePackPath(path)) throw new ApiError(403, 'route_unavailable');
+    return await this.authorizedRequest(path, undefined, {financialReferencePack:1},
+      financialCommandIdentity.parse(identity)) as FinancialBoundHTTPRead;
+  }
+
   /** Fresh explicit GET only. Generic request() and reference reads still block this path. */
   async readFinancialStorageGrant(requestId: string): Promise<FinancialStorageHTTPRead> {
     const options = financialStorageOptions.parse({ financialStorage: 1, requestId });
@@ -125,7 +131,7 @@ export class AuthClient {
     const generation = this.generation;
     const send = async (access: string | null) => {
       let binding: MobileAccessBinding | undefined;
-      if (options && ('financialStorage' in options || 'financialCommands' in options)) {
+      if (options && ('financialStorage' in options || 'financialCommands' in options || 'financialReferencePack' in options)) {
         try { binding = mobileAccessBinding(access ?? ''); }
         catch { throw new ApiError(401, 'financialCommands' in options ? 'financial_command_bound_access_required' : 'financial_storage_bound_access_required'); }
         if (expected && (binding.actorId !== expected.actorId || binding.deviceId !== expected.deviceId ||
@@ -172,8 +178,10 @@ export function httpTransport(base: string, poultryVersion: 1|2 = 1): Transport 
     const financial = options !== undefined;
     const storage = options && typeof options === 'object' && 'financialStorage' in options;
     const reference = options && typeof options === 'object' && 'financialReferences' in options;
+    const pack = options && typeof options === 'object' && 'financialReferencePack' in options;
     const command = options && typeof options === 'object' && 'financialCommands' in options;
-    if (financial && (command ? !financialCommandOptions.safeParse(options).success || !isFinancialCommandRequest(path, body) :
+    if (financial && (pack ? options.financialReferencePack !== 1 || Object.keys(options).length !== 1 ||
+      body !== undefined || !isReferencePackPath(path) : command ? !financialCommandOptions.safeParse(options).success || !isFinancialCommandRequest(path, body) :
       body !== undefined || (storage ? !financialStorageOptions.safeParse(options).success || path !== financialStorageGrantPath :
         !reference || Object.keys(options).length !== 1 || options.financialReferences !== 1 || !isFinancialReferencePath(path)))) {
       throw new ApiError(403, 'route_unavailable');
@@ -184,7 +192,8 @@ export function httpTransport(base: string, poultryVersion: 1|2 = 1): Transport 
       const response = await fetch(`${base}${path}`, { method: body === undefined ? 'GET' : 'POST',
         ...(financial ? { cache: 'no-store' } : {}),
         signal: controller.signal, redirect: 'error', headers: { 'Content-Type': 'application/json',
-          ...(storage ? { 'X-Mobile-Finance-Version': '1', 'X-Mobile-Finance-Storage-Version': '1',
+          ...(pack ? { 'X-Mobile-Finance-Version':'1', 'X-Mobile-Finance-Reference-Pack-Version':'1', 'Cache-Control':'no-store' } :
+            storage ? { 'X-Mobile-Finance-Version': '1', 'X-Mobile-Finance-Storage-Version': '1',
             'X-Mobile-Finance-Storage-Request': options.requestId, 'Cache-Control': 'no-store' } :
             command ? { 'X-Mobile-Finance-Version': '1', 'X-Mobile-Finance-Command-Version': '2', 'Cache-Control': 'no-store' } :
             financial ? { 'X-Mobile-Finance-Version': '1', 'X-Mobile-Finance-References-Version': '1', 'Cache-Control': 'no-store' } :
@@ -197,6 +206,9 @@ export function httpTransport(base: string, poultryVersion: 1|2 = 1): Transport 
         if (errorText.length < 8192) {
           try { const supplied = JSON.parse(errorText).code;
             if (['resync_required','scope_reset_required','snapshot_not_found','snapshot_pack_mismatch','snapshot_limit','operation_not_found','unsupported_protocol'].includes(supplied)) code = supplied;
+            if (pack && ['financial_bridge_disabled', 'financial_reference_pack_scope_changed', 'financial_reference_pack_changed',
+              'financial_reference_pack_expired', 'financial_reference_pack_not_prepared', 'financial_reference_pack_limit',
+              'financial_reference_pack_review_required', 'invalid_cursor', 'permission_denied'].includes(supplied)) code = supplied;
             if (reference && ['financial_reference_reads_disabled', 'funding_catalog_not_prepared', 'funding_catalog_changed',
               'funding_catalog_limit', 'funding_reference_review_required', 'financial_reference_scope_changed',
               'invoice_reference_unavailable', 'invoice_reference_changed', 'invoice_catalog_changed',
@@ -214,9 +226,9 @@ export function httpTransport(base: string, poultryVersion: 1|2 = 1): Transport 
         throw new ApiError(response.status,code,retryAfterMs);
       }
       if (response.status === 204) return null;
-      const maximum = storage ? 8192 : command ? financialCommandResponseBytes : 1024*1024;
-      if ((storage || command) && !/(?:^|,)\s*no-store\s*(?:,|$)/i.test(response.headers.get('Cache-Control') ?? '')) {
-        throw new Error(command ? 'financial_command_cache_policy_required' : 'financial_storage_cache_policy_required');
+      const maximum = storage ? 8192 : pack ? 131072 : command ? financialCommandResponseBytes : 1024*1024;
+      if ((storage || command || pack) && !/(?:^|,)\s*no-store\s*(?:,|$)/i.test(response.headers.get('Cache-Control') ?? '')) {
+        throw new Error(pack ? 'financial_pack_cache_policy_required' : command ? 'financial_command_cache_policy_required' : 'financial_storage_cache_policy_required');
       }
       if (Number(response.headers.get('Content-Length')) > maximum) throw new Error('response_too_large');
       const text = await response.text();

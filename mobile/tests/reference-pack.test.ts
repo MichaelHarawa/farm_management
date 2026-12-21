@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { invoiceReferenceDetail } from '../src/finance/invoice-references';
+import { ReferencePackReader } from '../src/finance/reference-pack-client';
+import { isReferencePackPath, packBootstrap, packContinuation } from '../src/finance/reference-paths';
+import { AuthClient, httpTransport } from '../src/auth/client';
 import { canonical } from '../src/db/repository';
 import { entity as operationalEntity, pack as operationalPack } from '../src/sync/protocol';
 import { referencePackId, referencePackEntity, referencePackManifest, referencePackPage, referencePackDelta,
@@ -166,4 +170,111 @@ test('UTF-8 byte budgets fail explicitly and schema does not silently trim origi
     reference: { ...reference, label: ' Synthetic source ' } } }).success, false);
   const oversized = { ...data.pages[0], entities: Array.from({ length: 51 }, () => funding) };
   assert.equal(referencePackPage.safeParse(oversized).success, false);
+});
+
+const binding = {...expected.identity,sessionId:snapshotId};
+const owner = {...binding,streamEpoch:epoch};
+function readerFor(values: unknown[],options:{stop?:number; foreign?:number; enabled?:boolean}={}) {
+  const paths:string[]=[];
+  const auth = {async readReferencePack(path:string) {
+    paths.push(path);
+    if (options.stop === paths.length) throw new Error('interrupted');
+    return {binding:options.foreign===paths.length ? {...binding,sessionId:device} : binding,response:values[paths.length-1]};
+  }};
+  return {paths,reader:new ReferencePackReader(auth,owner,hash,()=>true,options.enabled??true)};
+}
+
+test('reference download follows hidden fragment tails, withholds all incomplete results and applies withdrawals',async()=>{
+  const {manifest,pages}=await fixture();
+  const open = {...fragment,fragment_final:false};
+  const watermark='9007199254740997';
+  const remove = {kind:'tombstone',sequence:'9007199254740996',entity_type:funding.entity_type,
+    entity_uuid:entityId,revision:'9007199254740994',...open};
+  const first = {...delta,run_watermark:watermark,changes:[remove],fragments:[open],run_complete:false};
+  const tail = {...delta,run_watermark:watermark,changes:[],fragments:[{...fragment,fragment_index:1}],next_cursor:'end'};
+  const values = [manifest,...pages,first,tail];
+  const {reader,paths}=readerFor(values);
+  const result=await reader.download();
+  assert.deepEqual(result.rows,[invoice]);
+  assert.equal(result.watermark,watermark);
+  assert.deepEqual(paths,[packBootstrap,packContinuation('signed-page-0',snapshotId),
+    packContinuation('signed-page-1',snapshotId),packContinuation('signed-delta'),packContinuation('signed-next')]);
+  for(let i=1;i<=values.length;i++) {
+    await assert.rejects(readerFor(values,{stop:i}).reader.download(),/interrupted/);
+    await assert.rejects(readerFor(values,{foreign:i}).reader.download(),/session_changed/);
+  }
+  await assert.rejects(readerFor([...values.slice(0,-1),{...tail,fragments:[]}]).reader.download(),/fragment_gap/);
+  await assert.rejects(readerFor([...values.slice(0,-1),{...tail,run_watermark:'9007199254740998'}]).reader.download(),/continuation/);
+  await assert.rejects(readerFor([manifest,...pages,{...first,changes:[{...remove,revision:'9007199254740995'}]}]).reader.download(),/revision_gap/);
+});
+
+test('reference downloads require explicit enablement and current sessions even during asynchronous verification',async()=>{
+  const data=await fixture();
+  const values=[data.manifest,...data.pages,{...delta,changes:[],fragments:[]}];
+  const disabled=readerFor(values,{enabled:false});
+  await assert.rejects(disabled.reader.download(),/access_required/);assert.deepEqual(disabled.paths,[]);
+  const {reader,paths}=readerFor(values);
+  const result=reader.download();
+  const concurrent = reader.download();
+  reader.close();
+  await Promise.all([assert.rejects(concurrent,/busy/),assert.rejects(result,/access_required/)]);
+  assert.equal(paths.length,1);
+  assert.deepEqual((await readerFor(values).reader.download()).rows,data.rows);
+});
+
+test('dedicated versioned GET and no-store response are mandatory for financial packs',async()=>{
+  const token = ['header',Buffer.from(JSON.stringify({token_type:'access',user_id:actor,deployment_id:deployment,
+    mobile_device_id:device,mobile_session_id:snapshotId,exp:2000000000})).toString('base64url'),'signature'].join('.');
+  const transport=httpTransport('https://synthetic.invalid');
+  const auth=new AuthClient(transport,{async read(){return null;},async write(){}},async()=>{});
+  auth.setAccess(token);
+  const original=globalThis.fetch;
+  let calls=0;
+  try{
+    globalThis.fetch=async (_url,init)=>{
+      calls++;
+      assert.equal(init?.method,'GET');assert.equal(init?.cache,'no-store');
+      assert.equal(new Headers(init?.headers).get('X-Mobile-Finance-Reference-Pack-Version'),'1');
+      return new Response('{}',{headers:{'Cache-Control':calls===1?'no-store':'public'}});
+    };
+    assert.deepEqual(await auth.readReferencePack(packBootstrap,expected.identity),{binding,response:{}});
+    await assert.rejects(auth.readReferencePack(packContinuation('.signed:1:abc'),expected.identity),/cache_policy/);
+    await assert.rejects(auth.request(packBootstrap),/unavailable/);
+    await assert.rejects(auth.readFinancialReference(packBootstrap),/unavailable/);
+    await assert.rejects(transport(packBootstrap,{},token,{financialReferencePack:1}),/unavailable/);
+    for(const path of [packBootstrap+'?actor=x',packContinuation('a')+'&cursor=x',packContinuation('a')+'%2F',
+      packBootstrap+'/../commands',packBootstrap+'\n'])assert.equal(isReferencePackPath(path),false);
+    assert.equal(calls,2);
+  }finally{globalThis.fetch=original;}
+});
+
+test('payment parent review checks exact amounts, all original lines and funding versions without changing pending work',async()=>{
+  const data=await fixture();
+  const values=[data.manifest,...data.pages,{...delta,changes:[],fragments:[]}];
+  const payment={financial_command_version:2,command:'inventory.supplier_payment.record',operation_id:entityId,
+    captured_at:context.server_time,depends_on:[],payload:{currency:'MWK',payee:'Synthetic supplier',payment_method:'cash',
+      external_reference:'Receipt 1',payment_date:'2026-01-12',total_payment_amount:'50.00',notes:'',
+      invoices:[{invoice_group_id:device,invoice_version:scope,total_payment_amount:'50.00',
+        lines:[{invoice_line_index:0,amount:'50.00',funding_allocations:[{funding_source:actor,funding_version:scope,amount:'50.00'}]}]}]}};
+  const original=structuredClone(payment);
+  const line={invoice_line_index:0,original_item_name:'Stock',original_location_name:'Store',captured_quantity:'1.0000',
+    captured_unit:'kg',base_quantity:'1.0000',base_unit:'kg',original_line_cost:'100.00',expiry_date:null};
+  const detail={invoice_reference_version:1,deployment_id:deployment,device_id:device,scope_revision:scope,server_time:context.server_time,
+    access:'online_only_original_actor_finance_writer',offline_cache_seconds:0,financial_uploads:false,detail_version:scope,
+    invoice:invoice.payload.invoice,lines:[line,{...line,invoice_line_index:1,original_line_cost:'50.00'}],
+    proof:'original_invoice_sources_and_purchase_journals',label_semantics:'original_purchase_names_and_values',
+    payment_authority:'none_revalidate_payables_and_cash_on_posting'};
+  const read={async invoiceDetail(id:string,version:string){
+    assert.equal(id,device);assert.equal(version,scope);return invoiceReferenceDetail.parse(detail);
+  }};
+  const checked=await readerFor(values).reader.paymentParents(payment,read);
+  assert.deepEqual(checked.details,[detail]);
+  const removed=await fixture([[invoice]]);
+  await assert.rejects(readerFor([removed.manifest,...removed.pages,values.at(-1)]).reader.paymentParents(payment,read),/funding_parent_changed/);
+  assert.deepEqual(payment,original);
+  const invalid=structuredClone(payment);
+  invalid.payload.invoices[0]!.lines[0]!.funding_allocations[0]!.amount='49.99';
+  await assert.rejects(readerFor(values).reader.paymentParents(invalid,read),/funding_total_mismatch/);
+  invalid.payload.invoices[0]!.invoice_version='b'.repeat(64);
+  await assert.rejects(readerFor(values).reader.paymentParents(invalid,read),/invoice_parent_changed/);
 });

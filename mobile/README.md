@@ -27,6 +27,28 @@ receipt permits only a newly confirmed attempt with the same ID and content.
 Accepted and terminally rejected results are retained. Confirmed balances
 continue to come from the server.
 
+## Supplier-payment reference downloads · 21 December 2026
+
+The separate `MOBILE_SYNC_FINANCIAL_REFERENCE_PACK_API` server switch and
+mobile reader default to off. Each GET requires finance version 1, reference
+pack version 1 and a bound session. Only a complete verified snapshot plus a
+finished change run can be used. The reader discards failed staging and
+requires a fresh download after expiry, lock, scope change or interruption.
+The server grants **zero offline cache seconds** for all these references.
+Keep the result in the current authorized online view only, clear it on
+background, disconnect or exit, and never put it in ordinary poultry storage.
+
+| Sensitive data | Current roles and parent | What can be used | Removal |
+|---|---|---|---|
+| Funding selection | Admin, director, farm manager, farm supervisor. Owner capital is limited to admin and director. | Reference and version, label, type, currency, pool identity, availability. No cash guarantee. | Retire on deletion or withdrawal of eligibility. Keep original payment evidence. |
+| Invoice header | Same four finance roles, original actor only | Invoice UUID, version, supplier, reference, date, currency, original total, line count and recording time. | Invalidate on scope or proof change. Payments do not rewrite purchase totals. |
+| Invoice lines | Exact authorized invoice and version | Original item, location, units, quantities, expiry and line cost. Check all indexes and funding amounts. | Release with the online view. Recover the original if scope returns. |
+| Payment evidence and receipts | Original deployment, device, account and separate private grant | Immutable captures and separately validated results. | Preserve across reference removal and cursor expiry. Lock on denial. |
+
+Workers and stakeholders cannot download these packs. Confirmed payable and
+cash amounts still require authoritative checks. Offline reference retention
+and native financial workflow access remain gated.
+
 ## Historical pilot notes
 
 **Phase5, 4 October 2026: implemented source; native acceptance pending.** Daily
