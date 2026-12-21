@@ -147,7 +147,10 @@ export class AuthClient {
       if (error.status === 403) { await this.deny(); throw error; }
       if (error.status !== 401) throw error;
       if (this.access === sent) await this.refresh();
-      // Retry exactly once; another 401 requires sign-in, not another rotation.
+      // A finance batch can fail authorization AFTER earlier commands
+      // committed. Rotate for recovery, but never replay a payment here.
+      if (path === financialCommandRoot && body !== undefined) throw error;
+      // Read and operational requests may retry once after rotation.
       try {
         const result = await send(this.access);
         if (generation !== this.generation) throw new ApiError(401, 'session_locked');

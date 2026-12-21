@@ -1,4 +1,4 @@
-/** Private, separate-database evidence store. No native opener, API or UI uses it yet.
+/** Private, separate-database evidence store. Operational sync never opens this database.
  * The eventual caller MUST supply a keyed SQLCipher Database, authenticated grant
  * and current session context. This host-testable layer alone is NOT encryption.
  */
@@ -7,6 +7,7 @@ import type { Database, SqlConnection } from '../db/sql';
 import { canonical } from '../db/repository';
 import { uuid, type StoreIdentity } from '../protocol';
 import { byteLength } from '../sync/protocol';
+import { FinancialDelivery, attemptFor, deliveryMigration, type DeliveryPorts } from './delivery';
 import { financialUUIDOperation } from './uuid-commands';
 import { checkFinancialEvidenceClock, financialStorageContext, financialStorageGrant, parseFinancialStorageGrant,
   type FinancialEvidenceClock, type FinancialStorageContext, type FinancialStorageGrant } from './storage-policy';
@@ -31,8 +32,10 @@ const savedAuthorization = z.strictObject({ grant: financialStorageGrant, blocke
   clock: z.strictObject({ requestStartedMs: z.number().int().nonnegative(), receivedMs: z.number().int().nonnegative(), highWaterMs: z.number().int().nonnegative() }),
 });
 interface Stored { operation_id: string; operation_json: string; command_hash: string; byte_count: number }
+type Attempt = NonNullable<Awaited<ReturnType<typeof attemptFor>>>;
 export interface FinancialEvidence {
-  operation: z.infer<typeof financialUUIDOperation>; commandHash: string; status: 'pending_local_evidence';
+  operation: z.infer<typeof financialUUIDOperation>; commandHash: string; status: 'pending_local_evidence' | Attempt['status'];
+  reason?: string; receipt?: Attempt['receipt'];
 }
 
 export function financialEvidenceHashInput(identity: StoreIdentity, operation: z.infer<typeof financialUUIDOperation>) {
@@ -46,10 +49,11 @@ export class FinancialEvidenceStore {
   private context: FinancialStorageContext | null = null;
   readonly identity: Readonly<StoreIdentity>;
   private constructor(private db: Database, identity: StoreIdentity, private hash: (input: string) => Promise<string>,
-    private now: () => number) { this.identity = Object.freeze(identitySchema.parse(identity)); }
+    private now: () => number, private profile: 'evidence'|'delivery') { this.identity = Object.freeze(identitySchema.parse(identity)); }
 
-  static async open(db: Database, identity: StoreIdentity, hash: (input: string) => Promise<string>, now: () => number = Date.now) {
-    const store = new FinancialEvidenceStore(db, identity, hash, now);
+  static async open(db: Database, identity: StoreIdentity, hash: (input: string) => Promise<string>, now: () => number = Date.now,
+    profile: 'evidence'|'delivery' = 'evidence') {
+    const store = new FinancialEvidenceStore(db, identity, hash, now, profile);
     await db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
     if ((await db.first<{ foreign_keys: number }>('PRAGMA foreign_keys'))?.foreign_keys !== 1) throw new Error('foreign_keys_unavailable');
     await db.transaction(async tx => {
@@ -61,13 +65,16 @@ export class FinancialEvidenceStore {
         await tx.run('INSERT INTO financial_meta VALUES(?,?)', ['profile', MARKER]);
         await tx.run('INSERT INTO financial_meta VALUES(?,?)', ['identity', canonical(store.identity)]);
         await tx.exec('PRAGMA user_version=1');
-      } else if (version !== 1 || tables.map(row => row.name).sort().join(',') !== 'financial_commands,financial_delivery,financial_meta' ||
+      } else if ((version !== 1 && !(profile === 'delivery' && version === 2)) || tables.map(row => row.name).sort().join(',') !==
+        (version === 2 ? 'financial_attempts,' : '') + 'financial_commands,financial_delivery,financial_meta' ||
         (await tx.first<{ value: string }>("SELECT value FROM financial_meta WHERE key='profile'"))?.value !== MARKER) {
         throw new Error('financial_storage_upgrade_or_review_required');
       }
       if ((await tx.first<{ value: string }>("SELECT value FROM financial_meta WHERE key='identity'"))?.value !== canonical(store.identity)) {
         throw new Error('financial_storage_identity_mismatch_retain_original');
       }
+      // v1 captures remain immutable. No sending intent is synthesized.
+      if (profile === 'delivery' && version < 2) await tx.exec(deliveryMigration);
     });
     return store; // ALWAYS locked, including after process restart.
   }
@@ -175,6 +182,7 @@ export class FinancialEvidenceStore {
     const { generation, context } = this.active();
     const operation = financialUUIDOperation.parse(value); // Deep copy; caller edits cannot race hashing.
     const serialized = canonical(operation);
+    let prior: Attempt | null = null;
     const commandHash = digestSchema.parse(await this.hash(financialEvidenceHashInput(this.identity, operation)));
     this.sameGeneration(generation);
     await this.protected(generation, () => this.db.transaction(async tx => {
@@ -186,6 +194,7 @@ export class FinancialEvidenceStore {
         }
         const delivery = await tx.first<{ state: string }>('SELECT state FROM financial_delivery WHERE operation_id=?', [operation.operation_id]);
         if (delivery?.state !== 'pending_local_evidence') throw new Error('financial_evidence_review_required');
+        if (this.profile === 'delivery') prior = await attemptFor(tx, operation.operation_id, commandHash);
       } else {
         const budget = await tx.first<{ count: number; bytes: number }>('SELECT COUNT(*) AS count, COALESCE(SUM(byte_count),0) AS bytes FROM financial_commands');
         if (!budget || budget.count >= MAX_ROWS || budget.bytes + byteLength(serialized) > MAX_BYTES) throw new Error('financial_evidence_storage_limit_retain_original');
@@ -195,7 +204,42 @@ export class FinancialEvidenceStore {
       await this.finish(tx, authorization, generation); // Roll back BOTH rows if locked during SQL.
     }));
     this.sameGeneration(generation);
-    return { operation, commandHash, status: 'pending_local_evidence' };
+    return this.withStatus(operation, commandHash, prior);
+  }
+
+  private withStatus(operation: FinancialEvidence['operation'], commandHash: string, row: Attempt | null): FinancialEvidence {
+    return row ? { operation, commandHash, status:row.status, reason:row.reason, receipt:row.receipt } :
+      { operation, commandHash, status:'pending_local_evidence' };
+  }
+
+  private async readEvidence(tx: SqlConnection, id: string, generation: number) {
+    const row = await tx.first<Stored & { state: string }>(`SELECT c.*,d.state FROM financial_commands c
+      LEFT JOIN financial_delivery d USING(operation_id) WHERE c.operation_id=?
+      AND c.byte_count BETWEEN 1 AND 1048576 AND length(CAST(c.operation_json AS BLOB))=c.byte_count`, [id]);
+    if (!row) throw new Error('financial_evidence_review_required');
+    const operation = financialUUIDOperation.parse(JSON.parse(row.operation_json));
+    const hash = digestSchema.parse(await this.hash(financialEvidenceHashInput(this.identity, operation)));
+    this.sameGeneration(generation);
+    if (id !== operation.operation_id || row.operation_json !== canonical(operation) ||
+        row.command_hash !== hash || row.byte_count !== byteLength(row.operation_json) || row.state !== 'pending_local_evidence') {
+      throw new Error('financial_evidence_review_required');
+    }
+    return this.withStatus(operation,hash,this.profile === 'delivery' ? await attemptFor(tx,id,hash) : null);
+  }
+
+  delivery(ports: DeliveryPorts) {
+    if (this.profile !== 'delivery') throw new Error('financial_delivery_disabled');
+    const {generation,context} = this.active();
+    return new FinancialDelivery(Object.freeze({...ports}),this.identity,async work => {
+      const result = await this.protected(generation, () => this.db.transaction(async tx => {
+        const authorization = await this.authorization(tx,generation,context);
+        const value = await work(tx);
+        await this.finish(tx,authorization,generation);
+        return value;
+      }));
+      this.sameGeneration(generation);
+      return result;
+    }, (tx,id) => this.readEvidence(tx,id,generation), this.now);
   }
 
   /** Bounded local page, never a confirmed cash total or an upload queue API. */
@@ -215,17 +259,7 @@ export class FinancialEvidenceStore {
         }
         if (bytes + header.actual_bytes > 1048576 && evidence.length) break;
         bytes += header.actual_bytes;
-        const row = await tx.first<Stored & { state: string }>(`SELECT c.*,d.state FROM financial_commands c
-          LEFT JOIN financial_delivery d USING(operation_id) WHERE c.operation_id=?`, [header.operation_id]);
-        if (!row) throw new Error('financial_evidence_review_required');
-        const operation = financialUUIDOperation.parse(JSON.parse(row.operation_json));
-        const hash = digestSchema.parse(await this.hash(financialEvidenceHashInput(this.identity, operation)));
-        this.sameGeneration(generation);
-        if (row.operation_id !== operation.operation_id || row.operation_json !== canonical(operation) ||
-            row.command_hash !== hash || row.byte_count !== byteLength(row.operation_json) || row.state !== 'pending_local_evidence') {
-          throw new Error('financial_evidence_review_required');
-        }
-        evidence.push({ operation, commandHash: hash, status: 'pending_local_evidence' });
+        evidence.push(await this.readEvidence(tx,header.operation_id,generation));
       }
       await this.finish(tx, authorization, generation);
       const last = evidence.at(-1)?.operation.operation_id;

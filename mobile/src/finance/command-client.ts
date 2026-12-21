@@ -35,7 +35,7 @@ export class FinancialCommandClient {
         value.binding.deploymentId !== this.identity.deploymentId) throw new Error('financial_command_identity_mismatch');
     return parseFinancialUUIDResponse(value.response, { identity: this.identity, commandHashes: hashes });
   }
-  submit(value: unknown, originalCommandHashes: Record<string, string>) {
+  submit(value: unknown, originalCommandHashes: Record<string, string>, beforeSend?: () => Promise<void>) {
     return this.work(async () => {
       const envelope = parseFinancialUUIDEnvelope(value, this.identity);
       const hashes = hashMap.parse(originalCommandHashes);
@@ -45,6 +45,7 @@ export class FinancialCommandClient {
         this.current();
         if (hashes[operation.operation_id] !== computed) throw new Error('financial_command_original_hash_required');
       }
+      if (beforeSend) await beforeSend();
       this.current();
       return this.response(await this.auth.submitFinancialCommands(envelope, this.identity), hashes);
     });

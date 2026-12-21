@@ -11,6 +11,22 @@ hold can pause it without changing the saved choice. Access checks remain
 independent. Review individual receipts, dependencies and delays after a run.
 Financial submissions and approvals still require separate action.
 
+## Private payment recovery · 21 December 2026
+
+The default evidence profile stays on schema 1. Only an explicit delivery
+profile upgrades to schema 2. Migration retains all original commands and
+creates no sending intents. Both delivery switches default off. No app screen
+or operational sync trigger calls the coordinator. Leave the 7075 diagnostic
+on the evidence profile.
+
+For an authorized integration, select exact operation IDs and hashes, obtain
+confirmation and check the fresh command capability. A lost or incomplete
+reply requires individual status checks. An interrupted claim expires after
+two minutes. Check status even when submissions are disabled. A missing
+receipt permits only a newly confirmed attempt with the same ID and content.
+Accepted and terminally rejected results are retained. Confirmed balances
+continue to come from the server.
+
 ## Historical pilot notes
 
 **Phase5, 4 October 2026: implemented source; native acceptance pending.** Daily

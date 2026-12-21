@@ -131,7 +131,7 @@ test('close and concurrency fences reject stale results and stop before dispatch
   assert.equal(dispatched, 0);
 });
 
-test('401 retries only original financial request after one durable rotation; 403 denies without refresh', async () => {
+test('401 rotates once for status recovery without repeating payment POST, 403 denies without refresh', async () => {
   let stored: Credentials = { refresh: 'original', rotation: 'ready' }, rotations = 0, sent = 0;
   const auth = new AuthClient(async (path, body, access) => {
     if (path === '/auth/refresh') { rotations++; assert.equal(stored.rotation, 'in_flight'); return { access: token({ exp: 2000000100 }), refresh: 'rotated' }; }
@@ -140,8 +140,8 @@ test('401 retries only original financial request after one durable rotation; 40
     return response;
   }, { async read() { return stored; }, async write(value) { stored = value; } }, async () => assert.fail('No denial expected'));
   auth.setAccess(token());
-  await auth.submitFinancialCommands(envelope, identity);
-  assert.equal(rotations, 1); assert.equal(sent, 2);
+  await assert.rejects(auth.submitFinancialCommands(envelope, identity), /expired/);
+  assert.equal(rotations, 1); assert.equal(sent, 1);
   let denied = 0, count = 0;
   const forbidden = new AuthClient(async () => { count++; throw new ApiError(403, 'permission_denied'); }, credentials, async () => { denied++; });
   forbidden.setAccess(token());

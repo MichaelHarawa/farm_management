@@ -6,6 +6,10 @@ import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 import { FinancialEvidenceStore, financialEvidenceHashInput } from '../src/finance/evidence-store';
+import { ApiError } from '../src/auth/client';
+import { FinancialCommandClient } from '../src/finance/command-client';
+import { financialCommandCapabilities } from '../src/finance/command-capabilities';
+import type { Selection } from '../src/finance/delivery';
 import { financialUUIDOperation } from '../src/finance/uuid-commands';
 import { financialStorageGrant, parseFinancialStorageGrant, checkFinancialEvidenceClock,
   type FinancialStorageContext } from '../src/finance/storage-policy';
@@ -403,4 +407,210 @@ test('denial persistence failure is reported, not misrepresented as durable revo
   // The outer native auth lifecycle MUST deny its independent secure pointer
   // before calling deny(). This standalone store cannot claim disk-full-safe
   // cross-restart revocation until that native integration is implemented.
+});
+
+function deliveryFixture() {
+  const stats = { discoveries:0, posts:0, reads:0, enabled:true };
+  const accepted = (item: Selection) => ({
+    financial_command_version:2, command:command.command, operation_id:item.operationId, command_hash:item.commandHash,
+    outcome:'accepted', code:'accepted', message:'Observed supplier payment recorded once; original evidence retained.',
+    field_errors:{}, recovery_action:'retain_receipt_never_resubmit', transaction_id:randomUUID(), committed_at:grant.server_time,
+    financial_evidence:{ submission_id:randomUUID(), receipt_hash:'c'.repeat(64), payment_version:'d'.repeat(64),
+      recorded_at:grant.server_time, basis:'immutable_completed_financial_receipt_not_current_balance' },
+  });
+  const wrap = (...results: unknown[]) => ({binding:{...identity,sessionId:context.sessionId}, response:{
+    financial_protocol_version:1, deployment_id:identity.deploymentId, device_id:identity.deviceId, server_time:grant.server_time, results,
+  }});
+  const hooks = {
+    async discover() {},
+    async post(_body: unknown): Promise<ReturnType<typeof wrap>> { throw new Error('lost_response'); },
+    async get(_id: string): Promise<ReturnType<typeof wrap>> { throw new ApiError(404,'operation_not_found'); },
+  };
+  const authority = {async readFinancialCommandCapabilities() {
+    stats.discoveries++;
+    await hooks.discover();
+    return financialCommandCapabilities.parse({financial_protocol_version:1, financial_command_version:2, deployment_id:identity.deploymentId,
+      device_id:identity.deviceId, actor_id:identity.actorId, server_time:grant.server_time,
+      access:'online_only_current_authority', offline_cache_seconds:0, packs:[], requires_separate_native_storage_grant:true,
+      submission_enabled:stats.enabled, status_recovery_enabled:true, commands:stats.enabled ? [command.command] : [],
+      limits:{request_bytes:1048576, response_bytes:131072, operations:20, dependencies_per_operation:20,
+        invoices_per_operation:10, lines_per_operation:50, funding_rows_per_operation:100}});
+  }};
+  const client = new FinancialCommandClient({
+    async submitFinancialCommands(value) { stats.posts++; return hooks.post(value); },
+    async recoverFinancialCommand(id) { stats.reads++; return hooks.get(id); },
+  },identity,sha);
+  return {stats,hooks,wrap,accepted,ports:{client,authority,allowSubmission:true,allowRecovery:true}};
+}
+
+async function selectPayment(store:FinancialEvidenceStore, value:unknown = command) {
+  const saved = await store.capture(value);
+  return {operationId:saved.operation.operation_id,commandHash:saved.commandHash};
+}
+
+async function upgraded(t:TestContext) {
+  const {db,store:original} = await setup(t);
+  const item = await selectPayment(original);
+  const time = {ms:now+100};
+  const store = await FinancialEvidenceStore.open(db,identity,sha,()=>time.ms,'delivery');
+  await store.unlock(context);
+  const fixture = deliveryFixture();
+  return {...fixture,store,item,db,time,delivery:store.delivery(fixture.ports)};
+}
+
+test('populated v1 upgrade rolls back failures and never converts evidence into permission to send',async t=>{
+  const {db,store:original} = await setup(t);
+  const item = await selectPayment(original);
+  const before = await raw(db);
+  const {ports,stats} = deliveryFixture();
+  assert.throws(()=>original.delivery(ports),/disabled/);
+  const fault:Database={...db,transaction:work=>db.transaction(tx=>work({...tx,exec:async sql=>{
+    await tx.exec(sql); if(sql.includes('financial_attempts')) throw new Error('disk_full');
+  }}))};
+  await assert.rejects(FinancialEvidenceStore.open(fault,identity,sha,()=>now+100,'delivery'),/disk_full/);
+  assert.equal((await db.first<{user_version:number}>('PRAGMA user_version'))?.user_version,1);
+  assert.deepEqual(await raw(db),before);
+  original.lock();
+  const store = await FinancialEvidenceStore.open(db,identity,sha,()=>now+100,'delivery');
+  await store.unlock(context);
+  assert.deepEqual(await raw(db),before);
+  assert.deepEqual(await db.all('SELECT * FROM financial_attempts'),[]);
+  assert.equal((await store.page()).evidence[0]?.status,'pending_local_evidence');
+  const disabled=store.delivery({client:ports.client,authority:ports.authority});
+  await assert.rejects(disabled.submitConfirmed([item],true),/disabled/);
+  await assert.rejects(disabled.recover(item),/disabled/);
+  const delivery=store.delivery(ports);
+  await assert.rejects(delivery.submitConfirmed([item],false),/unconfirmed/);
+  await assert.rejects(delivery.recover(item),/status_check_required/);
+  await assert.rejects(delivery.submitConfirmed([{...item,commandHash:'0'.repeat(64)}],true),/original_hash/);
+  const child=await selectPayment(store,{...command,operation_id:randomUUID(),depends_on:[item.operationId]});
+  await assert.rejects(delivery.submitConfirmed([item,child],true),/dependency_blocked/);
+  assert.deepEqual(await db.all('SELECT * FROM financial_attempts'),[]);
+  assert.equal(stats.discoveries,0);
+});
+
+test('commit then lost reply, reopen and recover with submissions disabled, twenty attempts cannot post again',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'farm-delivery-'));
+  const path=join(dir,'private.db');
+  let db=hostDatabase(path);
+  t.after(async()=>{await db.close();await rm(dir,{recursive:true});});
+  let store=await FinancialEvidenceStore.open(db,identity,sha,()=>now+100,'delivery');
+  await store.authorize(grant,context,observation);
+  const item=await selectPayment(store);
+  const before=await raw(db);
+  const {ports,stats,hooks,accepted,wrap}=deliveryFixture();
+  const receipt=accepted(item);
+  let observed:unknown;
+  hooks.discover=async()=>{observed=(await db.first<{state:string}>('SELECT state FROM financial_attempts'))?.state;};
+  const result=await store.delivery(ports).submitConfirmed([item],true);
+  assert.equal(observed,'sending');assert.equal(result[0]?.status,'unknown');
+  await store.close();
+  db=hostDatabase(path);
+  store=await FinancialEvidenceStore.open(db,identity,sha,()=>now+200,'delivery');
+  await store.unlock(context);
+  const delivery=store.delivery(ports);
+  await assert.rejects(delivery.submitConfirmed([item],true),/status_check_required/);
+  stats.enabled=false;
+  hooks.get=async id=>{assert.equal(id,item.operationId);return wrap(receipt);};
+  assert.equal((await store.delivery({...ports,allowSubmission:false}).recover(item))[0]?.status,'accepted');
+  for(let i=0;i<20;i++)await assert.rejects(delivery.submitConfirmed([item],true),/terminal/);
+  assert.equal((await store.capture(command)).status,'accepted');
+  assert.deepEqual((await store.page()).evidence[0]?.receipt,receipt);
+  assert.deepEqual(await raw(db),before);
+  assert.equal(stats.posts,1);assert.equal(stats.reads,1);
+});
+
+test('pre-send lock and overlapping owners retain intent, require status and explicit same-ID confirmation',async t=>{
+  const {db,store,item,delivery,hooks,ports,time,stats,wrap,accepted}=await upgraded(t);
+  let competing=false;
+  hooks.discover=async()=>{
+    await assert.rejects(store.delivery(ports).submitConfirmed([item],true),/busy/);
+    competing=true;
+    store.lock();
+  };
+  await assert.rejects(delivery.submitConfirmed([item],true),/locked/);
+  assert.equal(competing,true);assert.equal(stats.posts,0);
+  time.ms+=120001;
+  const reopened=await FinancialEvidenceStore.open(db,identity,sha,()=>time.ms,'delivery');
+  await reopened.unlock(context);
+  const fresh=reopened.delivery(ports);
+  await assert.rejects(fresh.submitConfirmed([item],true),/status_check_required/);
+  hooks.discover=async()=>{};
+  assert.equal((await fresh.recover(item))[0]?.status,'missing');
+  assert.equal(stats.posts,0);
+  hooks.post=async body=>{
+    assert.deepEqual((body as {operations:unknown[]}).operations,[command]);
+    return wrap(accepted(item));
+  };
+  assert.equal((await fresh.submitConfirmed([item],true))[0]?.status,'accepted');
+  assert.equal(stats.posts,1);
+});
+
+test('partial results and foreign or changed proof cannot settle a batch or replace originals',async t=>{
+  const {store,item,delivery,hooks,wrap,accepted,stats}=await upgraded(t);
+  const second=await selectPayment(store,{...command,operation_id:randomUUID()});
+  hooks.post=async()=>wrap(accepted(item));
+  assert.deepEqual((await delivery.submitConfirmed([item,second],true)).map(r=>r.status),['review','review']);
+  hooks.get=async()=>wrap(accepted({...item,commandHash:'f'.repeat(64)}));
+  assert.equal((await delivery.recover(item))[0]?.status,'review');
+  hooks.get=async()=>({...wrap(accepted(second)),binding:{...context,actorId:randomUUID()}});
+  assert.equal((await delivery.recover(second))[0]?.status,'review');
+  hooks.get=async()=>wrap(accepted(item));
+  assert.equal((await delivery.recover(item))[0]?.status,'accepted');
+  hooks.get=async()=>{throw new ApiError(503,'financial_bridge_disabled');};
+  assert.equal((await delivery.recover(second))[0]?.status,'unavailable');
+  await assert.rejects(delivery.submitConfirmed([second],true),/status_check_required/);
+  assert.equal(stats.posts,1);
+});
+
+test('failure writing second receipt rolls back both and only original status can reconcile',async t=>{
+  const {db,store,item,delivery,hooks,time,wrap,accepted,stats}=await upgraded(t);
+  const second=await selectPayment(store,{...command,operation_id:randomUUID()});
+  const firstReceipt=accepted(item);
+  hooks.post=async()=>wrap(firstReceipt,accepted(second));
+  await db.exec(`CREATE TRIGGER fail_receipt BEFORE UPDATE ON financial_attempts WHEN NEW.operation_id='${second.operationId}'
+    BEGIN SELECT RAISE(ABORT,'disk_full'); END;`);
+  await assert.rejects(delivery.submitConfirmed([item,second],true),/disk_full/);
+  assert.deepEqual((await store.page()).evidence.map(e=>e.status),['sending','sending']);
+  await db.exec('DROP TRIGGER fail_receipt');
+  time.ms+=120001;
+  hooks.get=async()=>wrap(firstReceipt);
+  assert.equal((await delivery.recover(item))[0]?.status,'accepted');
+  assert.equal(stats.posts,1);
+});
+
+test('fresh capability denial, terminal business rejection and stale private grant cannot authorize posting',async t=>{
+  const {store,item,delivery,hooks,stats,time,wrap}=await upgraded(t);
+  stats.enabled=false;
+  assert.equal((await delivery.submitConfirmed([item],true))[0]?.status,'unavailable');
+  assert.equal(stats.posts,0);
+  stats.enabled=true;
+  hooks.get=async()=>wrap({financial_command_version:2,operation_id:item.operationId,command:command.command,command_hash:item.commandHash,
+    outcome:'period_locked',code:'period_locked',field_errors:{},recovery_action:'review_and_supersede',
+    message:'Keep the original financial evidence; review the outcome before any further action.'});
+  assert.equal((await delivery.recover(item))[0]?.status,'rejected');
+  await assert.rejects(delivery.submitConfirmed([item],true),/terminal/);
+  const other=await selectPayment(store,{...command,operation_id:randomUUID()});
+  time.ms+=86400000;
+  await assert.rejects(delivery.submitConfirmed([other],true),/window_expired/);
+  assert.equal(stats.posts,0);
+});
+
+test('twenty confirmed same-ID attempts always check missing status before the next unchanged POST',async t=>{
+  const {delivery,item,stats,hooks,wrap,accepted,db}=await upgraded(t);
+  const before=await raw(db);
+  const sent:unknown[]=[];
+  hooks.post=async body=>{
+    sent.push(body);
+    if(sent.length<20)throw new Error('before_commit');
+    return wrap(accepted(item));
+  };
+  for(let i=0;i<20;i++) {
+    if(i>0)assert.equal((await delivery.recover(item))[0]?.status,'missing');
+    assert.equal((await delivery.submitConfirmed([item],true))[0]?.status,i===19?'accepted':'unknown');
+  }
+  assert.equal(stats.reads,19);assert.equal(sent.length,20);
+  for(const payload of sent)assert.deepEqual(payload,{financial_protocol_version:1,deployment_id:identity.deploymentId,
+    device_id:identity.deviceId,operations:[command]});
+  assert.deepEqual(await raw(db),before);
 });
