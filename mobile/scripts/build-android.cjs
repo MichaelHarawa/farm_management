@@ -52,7 +52,7 @@ if (prebuild.status !== 0) process.exit(prebuild.status ?? 1);
 if (acceptance) console.log(`Building Farm Management (offline test): separate .dev.acceptance${phase6 ? '.phase6' : phase5 ? '.phase5' : phase4 ? '.phase4' : ''} package, embedded JS, debug signing. Not for distribution.`);
 const gradleArgs = [acceptance ? 'assembleLocalAcceptance' : 'assembleDebug', '--no-daemon', '--console=plain', '--max-workers=2', '--project-cache-dir', '.gradle-verification'];
 if (abi) gradleArgs.push(`-PreactNativeArchitectures=${abi}`);
-const build = spawnSync(windows ? 'gradlew.bat' : './gradlew', gradleArgs, {
+const build = spawnSync(windows ? '.\\gradlew.bat' : './gradlew', gradleArgs, {
   cwd: path.join(root, 'android'), stdio: 'inherit', shell: windows,
   env: buildEnvironment,
 });
