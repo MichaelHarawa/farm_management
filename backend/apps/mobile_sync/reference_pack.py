@@ -1,4 +1,4 @@
-"""Bounded private ONLINE reference bootstrap/pull. No route/native/cache grant.
+"""Bounded private ONLINE reference bootstrap/pull. No native cache grant.
 
 Bootstrap is stateless/rebuildable, NOT a stored frozen snapshot. Every page must
 reproduce the exact authorized catalog and manifest or refuse/restart. Signed

@@ -268,6 +268,7 @@ MOBILE_SYNC_FINANCIAL_COMMAND_STATUS_API = env_bool("MOBILE_SYNC_FINANCIAL_COMMA
 MOBILE_SYNC_FINANCIAL_PUBLICATION = env_bool("MOBILE_SYNC_FINANCIAL_PUBLICATION", False)
 # Private online reference-pack transport only; no native cache or upload grant.
 MOBILE_SYNC_FINANCIAL_REFERENCE_PACKS = env_bool("MOBILE_SYNC_FINANCIAL_REFERENCE_PACKS", False)
+MOBILE_SYNC_FINANCIAL_REFERENCE_PACK_API = env_bool("MOBILE_SYNC_FINANCIAL_REFERENCE_PACK_API", False)
 # Private local evidence authorization only; no reference cache or upload grant.
 MOBILE_SYNC_FINANCIAL_STORAGE = env_bool("MOBILE_SYNC_FINANCIAL_STORAGE", False)
 # Internal Phase6 domain foundation only; not a financial sync capability.
