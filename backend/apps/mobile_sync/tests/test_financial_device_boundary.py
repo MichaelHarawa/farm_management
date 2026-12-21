@@ -23,6 +23,7 @@ from apps.accounts.models import Role
 from apps.mobile_sync.models import MobileDevice, MobileDeviceAudit, MobileSession
 from apps.mobile_sync.writers import sync_boundary
 from .test_financial_commands import BridgeFixture
+from .test_command_api import SETTINGS as COMMAND_SETTINGS
 from .test_financial_storage import SETTINGS
 from .test_sync import BASE
 
@@ -160,6 +161,48 @@ class FinancialDeviceBoundaryHTTPTests(BridgeFixture, LiveServerTestCase):
                 if belongs:
                     self.assertIn(row, self.metadata()[name])
         self.assert_revoked([self.target, second], self.user, reason)
+
+    @override_settings(**COMMAND_SETTINGS)
+    def test_revocation_prevents_queued_payment_status_reference_and_operational_push_over_tcp(self):
+        from apps.mobile_sync import financial_references as references
+
+        from apps.finance.models import FundingSource, FundingSourceType
+
+        # The fixture's owner-capital source is intentionally invisible to a manager.
+        with sync_boundary():
+            source = FundingSource.objects.create(source_type=FundingSourceType.LOAN, description="Synthetic device boundary")
+        references.prepare_funding_references([str(source.pk)], self.user, self.session, self.token)
+        selection = references.funding_reference_catalog(self.user, self.session, self.token)["rows"][0]
+        command = self.command(financial_command_version=2)
+        for invoice in command["payload"]["invoices"]:
+            for line in invoice["lines"]:
+                for row in line["funding_allocations"]:
+                    row.update(funding_source=selection["reference_id"], funding_version=selection["reference_version"])
+        envelope = {"financial_protocol_version": 1, "deployment_id": str(self.stream.deployment_id),
+            "device_id": self.device_id, "operations": [command]}
+        headers = {"X-Mobile-Finance-Version": "1", "X-Mobile-Finance-Command-Version": "2"}
+        catalog = {"X-Mobile-Finance-Version": "1", "X-Mobile-Finance-References-Version": "1"}
+        access = self.target["access"]
+        url = BASE + "finance/commands"
+        status, caps, _ = self.exchange("GET", url + "/capabilities", access=access, **headers)
+        self.assertEqual(status, 200)
+        self.assertTrue(caps["submission_enabled"])
+        self.assertEqual(self.exchange("GET", BASE + "finance/references/funding", access=access, **catalog)[0], 200)
+        before = self.snapshot()
+        self.assertEqual(self.exchange("POST", self.revoke_url, {"reason": "Synthetic pending work"},
+            self.controller["access"])[0], 200)
+        for method, path, body, versions in (
+            ("POST", url, envelope, headers),
+            ("GET", url + "/" + command["operation_id"], None, headers),
+            ("GET", url + "/capabilities", None, headers),
+            ("GET", BASE + "finance/references/funding", None, catalog),
+            ("POST", BASE + "push", {"protocol_version": 1, "device_id": self.device_id, "operations": []}, {}),
+        ):
+            status, result, _ = self.exchange(method, path, body, access, **versions)
+            self.assertEqual(status, 403, path)
+            self.assertFalse(set(result) & {"results", "rows", "grant", "commands", "changes"})
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.exchange("GET", url + "/capabilities", access=self.controller["access"], **headers)[0], 200)
 
     def test_foreign_manager_worker_and_viewer_cannot_revoke_or_enumerate_target(self):
         for role in ("farm_manager", "general_worker", "stake_holder"):

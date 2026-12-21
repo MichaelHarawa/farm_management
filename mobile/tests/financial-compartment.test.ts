@@ -280,3 +280,23 @@ test('invalidated idle financial state cannot be re-enabled by ordinary close af
   assert.equal((f.state.pointer as FinancialAccessRecord).status, 'denied');
   await assert.rejects(f.create().unlockCached());
 });
+
+test('rollback after a real capture blocks cached reads across reopen and leaves original evidence intact',async t=>{
+  const f=await setup(t);
+  await f.compartment.authorizeOnline();
+  const saved=await f.compartment.capture(command);
+  f.state.time+=60000;
+  await f.compartment.checkpoint();
+  await f.compartment.close();
+  const opens=f.state.opens;
+  f.state.time-=30000;
+  await assert.rejects(f.create().unlockCached(),/clock_rollback/);
+  f.state.time+=30000;
+  await assert.rejects(f.create().unlockCached(),/denied|reauthentication|authorization/);
+  assert.equal(f.state.opens,opens);
+  const returned=f.create();
+  await returned.authorizeOnline();
+  assert.deepEqual((await returned.page()).evidence,[saved]);
+  await returned.close();
+  assert.equal(f.state.reads,2);
+});
