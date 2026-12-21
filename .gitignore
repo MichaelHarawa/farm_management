@@ -19,6 +19,8 @@ frontend/dev.log
 .env*
 
 /docs/
+# Local prompts and progress notes for completing the offline Android app
+/docs/mobile-completion/
 
 # Private Phase 5 synthetic acceptance credentials and generated host-test outputs.
 /tmp/phase05-synthetic-credentials.json
