@@ -1,5 +1,18 @@
 # Farm Management Android operational pilot
 
+## Sync choice · 21 December 2026
+
+In eligible operational pilots, open **Sync & local work**. Manual is the
+default for each account on this device and deployment. Use **Sync now** to
+send eligible records and refresh downloads. If offline, tap again when
+connected. Downloading a specific batch only fetches data. Automatic is an
+explicit opt-in for foreground startup, resume and reconnect. A diagnostic
+hold can pause it without changing the saved choice. Access checks remain
+independent. Review individual receipts, dependencies and delays after a run.
+Financial submissions and approvals still require separate action.
+
+## Historical pilot notes
+
 **Phase5, 4 October 2026: implemented source; native acceptance pending.** Daily
 poultry forms, lifecycle dependencies, online-reviewed flock proposals, dated
 summaries and safe offline batch packs are added.70 mobile tests/lint/typechecks

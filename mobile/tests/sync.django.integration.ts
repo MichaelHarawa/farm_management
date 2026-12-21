@@ -9,6 +9,7 @@ import { AuthClient,httpTransport,type Credentials } from '../src/auth/client';
 import { capabilitiesSchema,registrationSchema,tokenPairSchema,userSchema,type MortalityCommand } from '../src/protocol';
 import { Repository,migrate } from '../src/db/repository';
 import { hostDatabase } from './helpers';
+import { setSyncMode, syncMode } from '../src/sync/preference';
 import { SyncStore } from '../src/sync/store';
 import { SyncEngine } from '../src/sync/engine';
 test('real Django sync: paged bootstrap, offline close/reopen, committed push TCP loss, receipt recovery, web-equivalent read',async()=>{
@@ -37,10 +38,18 @@ test('real Django sync: paged bootstrap, offline close/reopen, committed push TC
   assert.equal(requestCount,beforeOffline);await repo.db.close();repo=new Repository(hostDatabase(path),identity);await migrate(repo.db);await repo.bindIdentity();store=new SyncStore(repo,hash);
   const retained=await store.queue();assert.equal(retained.length,3);assert.deepEqual(retained.map(r=>JSON.parse(r.command_json)).sort((a,b)=>a.operation_id.localeCompare(b.operation_id)),[...operations].sort((a,b)=>a.operation_id.localeCompare(b.operation_id)));
   engine=new SyncEngine({store,api,authorize:async()=>caps,owner:'host-write',uploadsEnabled:true,now:()=>now,random:()=>0});
-  await assert.rejects(engine.run()); // Actual server commits then closes TCP without sending the response.
+  assert.equal(await syncMode(repo),'manual');
+  assert.equal((await engine.run(undefined,'automatic')).status,'paused');assert.equal(requestCount,beforeOffline);
+  const download=await engine.run(undefined,'download');assert.equal(download.status,'complete');assert.equal(download.commands,0);
+  assert.equal(await repo.queueCount(),3);
+  const firstTap=engine.run();assert.equal(engine.run(),firstTap);
+  await assert.rejects(firstTap); // Actual server commits then closes TCP without sending the response.
   assert.equal(await repo.queueCount(),3);await repo.db.close();repo=new Repository(hostDatabase(path),identity);await migrate(repo.db);await repo.bindIdentity();store=new SyncStore(repo,hash);now+=60000;
   engine=new SyncEngine({store,api,authorize:async()=>caps,owner:'host-recovered',uploadsEnabled:true,now:()=>now});
-  await engine.run();assert.equal(await repo.queueCount(),0);assert.equal((await store.batch(batch.entity_uuid))?.payload.remaining_birds,97);
+  const afterLoss=requestCount;
+  assert.equal((await engine.run(undefined,'automatic')).status,'paused');assert.equal(requestCount,afterLoss);
+  await setSyncMode(repo,'automatic');
+  await engine.run(undefined,'automatic');assert.equal(await repo.queueCount(),0);assert.equal((await store.batch(batch.entity_uuid))?.payload.remaining_birds,97);
   const recovered=await repo.db.all<{operation_id:string;command_json:string;command_hash:string}>('SELECT operation_id,command_json,command_hash FROM outbox ORDER BY operation_id');
   assert.deepEqual(recovered.map(row=>({...row})),retained.map(({operation_id,command_json,command_hash})=>({operation_id,command_json,command_hash})));
   const events=await repo.db.all<{payload_json:string}>("SELECT payload_json FROM confirmed_entities WHERE entity_type='poultry.mortality' AND tombstone=0");assert.equal(events.length,3);

@@ -13,7 +13,7 @@ import { onlineOnly,poultryCommand } from '../../src/poultry/commands';
 import { workflows } from '../../src/poultry/forms';
 import { OnlineRecovery } from '../../src/components/online-recovery';
 export default function Sync(){
- const {session,busy:authBusy,error:authError,revalidate}=useSession();const {store,revision,busy,error,message,enabled,syncNow,notify,reviewQuarantined,downloadBatch}=useSync();const queued=useQueueCount();
+ const {session,busy:authBusy,error:authError,revalidate}=useSession();const {store,revision,mode,savingMode,chooseMode,busy,error,message,enabled,syncNow,notify,reviewQuarantined,downloadBatch}=useSync();const queued=useQueueCount();
  const [batchDownload,setBatchDownload]=useState(''),[downloadDetails,setDownloadDetails]=useState<{store:typeof store;revision:number;value:Awaited<ReturnType<NonNullable<typeof store>['downloadState']>>}|null>(null);
  const [observedNow]=useState(()=>Date.now());
  const [after,setAfter]=useState('');const [details,setDetails]=useState<{store:typeof store;after:string;revision:number;rows:Delivery[];coverage:Coverage|null;last:string|null;error:string|null}|null>(null);
@@ -24,15 +24,26 @@ export default function Sync(){
  const downloadState=downloadDetails?.store===store&&downloadDetails.revision===revision?downloadDetails.value:null;
  useEffect(()=>{let active=true;if(store)void store.downloadState().then(value=>{if(active)setDownloadDetails({store,revision,value});}).catch(()=>{if(active)setDownloadDetails(null);});
   return()=>{active=false;};},[store,revision]);
- return <Screen title="Sync & local work"><Card title="Download coverage"><Body>{view?.coverage?`${view.coverage.packs.join(', ')} • downloaded ${view.coverage.completedAt} • watermark ${view.coverage.watermark}`:'No activated download. This is not an empty-farm result.'}</Body>
+ return <Screen title="Sync & local work">
+  <Card title="When to sync">
+    <Body>{mode === 'automatic' ? 'Automatic is on. Poultry records sync on opening, returning to the app and reconnecting.' :
+      mode === 'manual' ? 'Manual is on. Saved records stay here until you tap Sync now.' : 'Checking the sync setting for this account…'}</Body>
+    <Button title="Manual" selected={mode==='manual'} disabled={!mode||savingMode||mode==='manual'} onPress={()=>{void chooseMode('manual');}}/>
+    <Button title="Automatic" selected={mode==='automatic'} disabled={!mode||savingMode||busy||mode==='automatic'} onPress={()=>Alert.alert(
+      'Turn on automatic sync?', 'Eligible poultry records can sync immediately and on reconnect. Financial submissions and approvals still need confirmation.',
+      [{text:'Keep manual',style:'cancel'},{text:'Turn on',onPress:()=>{void chooseMode('automatic');}}])}/>
+    <Body>{savingMode?'Saving your choice…':queued===null?'Checking queue…':`${queued} records awaiting confirmation or review`}</Body>
+  </Card>
+  <Card title="Download coverage"><Body>{view?.coverage?`${view.coverage.packs.join(', ')} • downloaded ${view.coverage.completedAt} • watermark ${view.coverage.watermark}`:'No activated download. This is not an empty-farm result.'}</Body>
   <Body>Last complete server run: {view?.last??'Not yet completed'}</Body>{!enabled&&<Body>{nativeSyncGateReason}</Body>}
-  <Button disabled={busy||authBusy||!enabled} title={busy?'Synchronizing…':'Sync now / download batches'} onPress={()=>{void syncNow();}}/><Notice message={message}/></Card>
+  <Button disabled={busy||authBusy||!enabled||savingMode||!mode} title={busy?'Synchronizing…':'Sync now / download batches'} onPress={()=>{void syncNow();}}/><Notice message={message}/></Card>
   {session?.capabilities.projection_version===2&&<Card title="Offline coverage limits">
     <Body>Only named downloaded packs are covered. Current-pack records are not a whole-farm archive. Summary values remain as of the downloaded watermark, not live internet totals.</Body>
     <Body>{view?.coverage&&observedNow-Date.parse(view.coverage.completedAt)>86400000?'Download is older than 24 hours; it may be stale. Refresh when online.':'Check the download timestamp before relying on these values; offline changes on other devices are unknown.'}</Body>
     <Body>{!downloadState?'Coverage check unavailable or still loading; do not assume the download is complete.':downloadState.staging||downloadState.incompleteTransaction||downloadState.requiresBootstrap?'Download incomplete / refresh required. Last verified data is retained; missing history is not zero activity.':'No staged download remains.'}</Body>
     <Body>Explicitly removed batches (up to 100 listed): {downloadState?downloadState.excluded.map(b=>b.batch_uuid).join(', ')||'None listed':'Checking this user’s local store…'}. Automatic current-pack sync does not restore these.</Body>
     <Field label="Batch UUID for complete offline download" value={batchDownload} onChangeText={setBatchDownload} maxLength={36} autoCapitalize="none" editable={!busy}/>
+    <Body>Downloading a batch does not send queued work.</Body>
     <Button title="Download this batch’s complete pack" disabled={busy||!enabled||!uuid.safeParse(batchDownload).success} onPress={()=>{void downloadBatch(batchDownload);}}/>
   </Card>}
   <Card title="Retained operations"><Body>{queued===null?'Count unavailable':`${queued} retained records needing confirmation or review`}</Body><Body>Confirmed receipts are not pending cash or flock effects. Each operation has its own outcome.</Body></Card>
@@ -41,6 +52,7 @@ export default function Sync(){
     const correctionWorkflow=Object.entries(workflows).find(([,w])=>w.entity===op.entity_type&&w.action===op.action)?.[0];
     return <Card key={row.operation_id} title={`${row.status} • ${row.operation_id}`}>
     <Body>{row.reason??'Awaiting server validation'} • attempts {row.attempts}</Body><Body>{op.entity_type} · {op.action} · captured {op.captured_at}</Body>
+    {op.depends_on.length>0&&<Body>Requires {op.depends_on.join(", ")}</Body>}
     {online&&<><Body>Explicit online intent. Automatic sync will not execute it, including after reconnect or restart.</Body>
       {!['conflict','rejected','discarded'].includes(row.status)&&<OnlineRecovery id={row.operation_id}/>}</>}
     <Body>Original hash: {row.command_hash}. Unknown outcomes cannot be edited or discarded. Terminal correction requires a new linked operation.</Body>
@@ -48,7 +60,7 @@ export default function Sync(){
     {row.status==='conflict'&&<Body>The server found competing or inconsistent farm state. Review the known receipt and current batch before a linked correction; neither event is overwritten.</Body>}
     {row.status==='rejected'&&<Body>Django did not accept this event. Review its field feedback, event date, flock limit and current permission. Do not change the original evidence or shift its date to bypass a lock.</Body>}
     {row.status==='dependency_blocked'&&<Body>A parent operation has not been confirmed. This child stays retained; correcting or discarding its parent never silently changes the child.</Body>}
-    {row.status==='retry_wait'&&!online&&<><Body>Retry no earlier than {new Date(row.next_ms).toISOString()}. The original status is checked before any replay.</Body><Button title="Retry original operation" accessibilityLabel={`Retry original operation ${row.operation_id}`} disabled={busy||!enabled} onPress={()=>{
+    {row.status==='retry_wait'&&!online&&<><Body>Retry no earlier than {new Date(row.next_ms).toISOString()}. The original status is checked before any replay.</Body><Button title="Retry original and sync eligible records" accessibilityLabel={`Retry original operation ${row.operation_id} and sync eligible records`} disabled={busy||!enabled} onPress={()=>{
       void store!.retry(row.operation_id,Date.now()).then(()=>syncNow()).catch(()=>Alert.alert('Retry is not ready','Wait for the retry delay or review this record. Neither its ID nor its payload was changed.'));
     }}/></>}
     {['conflict','rejected'].includes(row.status)&&!online&&correctionWorkflow&&<Button title="Review and create linked correction" accessibilityLabel={`Review and create linked correction ${row.operation_id}`} disabled={busy||!enabled} onPress={()=>router.push({pathname:'/(tabs)/record',params:{supersedes:row.operation_id,...(session?.capabilities.projection_version===2?{workflow:correctionWorkflow}:{})}})}/>}

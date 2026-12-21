@@ -3,7 +3,8 @@ import { AppState } from 'react-native';
 import * as Network from 'expo-network';
 import * as Crypto from 'expo-crypto';
 import { useSession } from '../auth/session';
-import {phase5Pilot,localAcceptance} from '../build-mode.native';
+import { syncMode, setSyncMode, type SyncMode } from './preference';
+import {localAcceptance} from '../build-mode.native';
 import { sha256 } from '../db/native';
 import { SyncStore } from './store';
 import { SyncEngine } from './engine';
@@ -14,6 +15,7 @@ import { canAttemptBackendSync } from './connectivity';
 import { syncErrorMessage } from './errors';
 
 interface SyncContextValue { store:SyncStore|null; revision:number; busy:boolean; message:string|null; error:string|null;
+  mode: SyncMode | null; savingMode: boolean; chooseMode(value: SyncMode): Promise<void>;
   enabled:boolean; notify():void; syncNow():Promise<void>; downloadBatch(id:string):Promise<void>; reviewQuarantined(id:string):Promise<void> }
 const Context=createContext<SyncContextValue|null>(null);
 export function useSync(){const value=useContext(Context);if(!value)throw new Error('Sync provider required');return value;}
@@ -24,28 +26,52 @@ export function SyncProvider({children}:{children:React.ReactNode}){
   const [result,setResult]=useState<{engine:SyncEngine|null;busy:boolean;message:string|null;error:string|null}|null>(null);
   const engine=useMemo(()=>store&&session?new SyncEngine({store,api:session.client,authorize:authorizeSync,owner:Crypto.randomUUID(),uploadsEnabled:nativeSyncPilotEnabled,
     defaultPacks:session.capabilities.projection_version===2?['operational-current-v2']:['operational-current-v1']}):null,[store,session,authorizeSync]);
+  const [choice, setChoice] = useState<{store: SyncStore; mode: SyncMode; saving: boolean} | null>(null);
+  const mode = choice && choice.store === store ? choice.mode : null;
+  const savingMode = choice?.store === store && choice.saving;
+  useEffect(() => {
+    if (!store) return;
+    let current = true;
+    void syncMode(store.repository).then(value => {
+      if (current) setChoice({store, mode: value, saving: false});
+    }).catch(() => {
+      if (current) setResult({engine, busy:false, message:null, error:'Cannot read sync preference. Automatic sync is paused. Reopen this account to retry.'});
+    });
+    return () => { current = false; };
+  }, [store, engine]);
+  const chooseMode = async (value: SyncMode) => {
+    if (!store || !mode || value === mode || savingMode) return;
+    if (value === 'manual') engine?.cancel();
+    setChoice({store, mode, saving: true});
+    try {
+      await setSyncMode(store.repository, value);
+      setChoice(current => current?.store === store ? {store, mode:value, saving:false} : current);
+    } catch {
+      setChoice(current => current?.store === store ? {store, mode, saving:false} : current);
+      setResult({engine, busy:false, message:null, error:'Sync preference was not saved. The previous setting still applies.'});
+    }
+  };
   const notify=()=>setRevision(v=>v+1);
   const syncNow=useCallback(async(automatic=false)=>{
     if (!nativeSyncPilotEnabled || !engine) {setResult({engine,busy:false,message:nativeSyncGateReason,error:null});return;}
     try {
-      if(automatic&&await store?.repository.metadata('native-phase4-manual'))return;
-      if(automatic&&phase5Pilot&&await store?.repository.metadata('native-phase5-manual'))return;
+      if (automatic && mode !== 'automatic') return;
       setResult({engine,busy:true,message:null,error:null});
       const network=await Network.getNetworkStateAsync();
-      if (!canAttemptBackendSync(network)) {
-        setResult(s=>s?.engine===engine?{engine,busy:false,message:'Offline. Downloaded records and pending work remain on this device.',error:null}:s);return;
+      if (AppState.currentState !== 'active' || !canAttemptBackendSync(network)) {
+        setResult(s=>s?.engine===engine?{engine,busy:false,message:'Sync paused. Work remains here. Tap Sync now when online.',error:null}:s);return;
       }
-      const outcome=await engine.run();
+      const outcome=await engine.run(undefined, automatic ? 'automatic' : 'manual');
       setResult(s=>s?.engine===engine?{engine,busy:false,error:null,message:outcome.status==='complete'?'Server sync run completed. Check each retained record for acceptance or review.':outcome.status==='busy'?'Another worker owns the sync lease.':'Sync paused at its request budget or retry delay; downloaded work is retained.'}:s);
     }catch(e){setResult(s=>s?.engine===engine?{engine,busy:false,message:null,error:syncErrorMessage(e,'sync',localAcceptance)}:s);}
     finally{setRevision(v=>v+1);}
-  },[engine,store]);
+  },[engine,mode]);
   const downloadBatch=useCallback(async(id:string)=>{
     if (!nativeSyncPilotEnabled || !engine || !session) throw new Error('sync_disabled');
     setResult({engine,busy:true,message:null,error:null});
     try {
       const pack=`${session.capabilities.projection_version===2?'batch-v2:':'batch:'}${id}`;
-      const outcome=await engine.run([pack]);
+      const outcome=await engine.run([pack], 'download');
       const downloaded=(await store?.coverage())?.packs.includes(pack)&&!(await store?.excludedBatches())?.some(b=>b.batch_uuid===id);
       setResult({engine,busy:false,message:outcome.status==='complete'&&downloaded?'Batch pack downloaded and verified.':'Batch pack not yet complete. Retry this download after the current run; last good data and pending work retained.',error:null});
     } catch(e) {setResult({engine,busy:false,message:null,error:syncErrorMessage(e,'batch_download',localAcceptance)});}
@@ -69,12 +95,12 @@ export function SyncProvider({children}:{children:React.ReactNode}){
     finally{try{await store.repository.releaseLease(owner);}catch{/* Retain original evidence if session closed. */}setRevision(v=>v+1);}
   },[store,session,engine,authorizeSync]);
   useEffect(()=>{
-    if(!engine)return;
-    if(nativeSyncPilotEnabled)void Promise.resolve().then(()=>syncNow(true));
-    const app=AppState.addEventListener('change',state=>{if(state==='active'&&nativeSyncPilotEnabled)void syncNow(true);else if(state!=='active')engine.cancel();});
-    const network=Network.addNetworkStateListener(state=>{if(nativeSyncPilotEnabled&&state.isConnected&&AppState.currentState==='active')void syncNow(true);});
+    if (!engine || !nativeSyncPilotEnabled || mode === null) return;
+    if (mode === 'automatic' && AppState.currentState === 'active') void syncNow(true);
+    const app=AppState.addEventListener('change',state=>{if(state==='active'&&mode==='automatic')void syncNow(true);else if(state!=='active')engine.cancel();});
+    const network=Network.addNetworkStateListener(state=>{if(mode==='automatic'&&state.isConnected&&AppState.currentState==='active')void syncNow(true);});
     return()=>{engine.cancel();app.remove();network.remove();};
-  },[engine,syncNow]);
+  },[engine,syncNow,mode]);
   const visible=result?.engine===engine?result:null;
-  return <Context.Provider value={{store,revision,busy:visible?.busy??false,message:visible?.message??null,error:visible?.error??null,enabled:nativeSyncPilotEnabled,notify,syncNow,downloadBatch,reviewQuarantined}}>{children}</Context.Provider>;
+  return <Context.Provider value={{store,revision,mode,savingMode,chooseMode,busy:visible?.busy??false,message:visible?.message??null,error:visible?.error??null,enabled:nativeSyncPilotEnabled,notify,syncNow,downloadBatch,reviewQuarantined}}>{children}</Context.Provider>;
 }

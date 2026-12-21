@@ -1,3 +1,4 @@
+import { automaticAllowed } from './preference';
 import { ApiError } from '../auth/client';
 import type { Capabilities } from '../protocol';
 import { canonical } from '../db/repository';
@@ -22,25 +23,33 @@ function unsafeResponse(error: unknown) {
     ['foreign_receipt','push_receipt_set_mismatch','receipt_changed','receipt_entity_mismatch','receipt_payload_mismatch','mapping_rebound','query_original_operation','response_too_large'].includes(error.message);
 }
 // Same bounded coordinator for startup/manual/reconnect. Phase9 adds background scheduling.
+type Trigger = 'manual' | 'automatic' | 'download';
 export class SyncEngine {
+  private trigger: Trigger | null = null;
   private flight: Promise<SyncOutcome> | null = null;
   private canceled = false;
   constructor(private options: EngineOptions) {}
   cancel() { this.canceled = true; }
-  run(packs = this.options.defaultPacks ?? ['operational-current-v1']): Promise<SyncOutcome> {
-    if (this.flight) return this.flight;
+  run(packs = this.options.defaultPacks ?? ['operational-current-v1'], trigger: Trigger = 'manual'): Promise<SyncOutcome> {
+    if (this.flight) {
+      if (this.trigger === trigger && trigger !== 'download') return this.flight;
+      return Promise.resolve({ status: 'busy', requests: 0, pages: 0, commands: 0 });
+    }
+    this.trigger = trigger;
     this.canceled = false;
-    this.flight = this.execute(packs).finally(() => { this.flight = null; });
+    this.flight = this.execute(packs, trigger).finally(() => { this.flight = null; });
     return this.flight;
   }
-  private async execute(packs: string[]): Promise<SyncOutcome> {
+  private async execute(packs: string[], trigger: Trigger): Promise<SyncOutcome> {
     const {store,api,owner} = this.options;
     const now = this.options.now ?? Date.now;
     const started = now(); let requests=0,pages=0,commands=0;
     const outcome = (status: SyncOutcome['status']): SyncOutcome => ({status,requests,pages,commands});
+    const permitted = async () => trigger !== 'automatic' || await automaticAllowed(store.repository);
+    if (!await permitted()) return outcome('paused');
     if (!await store.repository.acquireLease(owner,now(),60000)) return outcome('busy');
     const active = async () => {
-      if (this.canceled) throw new Error('sync_canceled');
+      if (!await permitted() || this.canceled) throw new Error('sync_canceled');
       if (now()-started > (this.options.maxRunMs ?? 120000)) throw new Error('sync_run_budget');
       if (!await store.repository.renewLease(owner,now())) throw new Error('sync_lease_lost');
     };
@@ -98,7 +107,7 @@ export class SyncEngine {
         if (error.code==='scope_reset_required') { await store.repository.invalidateScope(fence()); throw new ApiError(401,'sign_in_required'); }
         await store.restartStaging(fence()); if (!await download() || !await pull()) return outcome('paused');
       }
-      if (this.options.uploadsEnabled && Object.values(capabilities.commands).some(c => c.available && c.mode !== 'online')) {
+      if (trigger !== 'download' && this.options.uploadsEnabled && Object.values(capabilities.commands).some(c => c.available && c.mode !== 'online')) {
         while (commands < (this.options.maxCommands ?? 50)) {
           await active();
           const rows = await store.claim(now(),owner,Math.min(20,(this.options.maxCommands??50)-commands),capabilities);
@@ -147,7 +156,8 @@ export class SyncEngine {
         }
         if (!await pull()) return outcome('paused');
       }
-      await active();await store.finishRun(new Date(now()).toISOString(),fence());
+      await active();
+      if (trigger !== 'download') await store.finishRun(new Date(now()).toISOString(),fence());
       return outcome('complete'); // Transport completed, not a claim that every retained operation was accepted.
     } catch(error) {
       if (!(error instanceof ApiError && [401,403].includes(error.status)) &&

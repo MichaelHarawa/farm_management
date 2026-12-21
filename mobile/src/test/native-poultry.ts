@@ -54,7 +54,7 @@ export class NativePoultryProbe {
     try{await this.store.repository.setMetadata('native-phase5-manual',held);}
     finally{await this.store.repository.releaseLease(owner);}
     return held?'Automatic Phase5 sync held for owned native recovery checks. Explicit Sync still uses real Django.':
-      'Automatic Phase5 startup/resume/reconnect sync restored.';
+      'Diagnostic hold removed. Your saved sync preference applies.';
   }
   async checkpoint(){
     await this.guard();ensure(await this.store.repository.metadata('native-phase5-manual')===true,'hold_automatic_sync_first');

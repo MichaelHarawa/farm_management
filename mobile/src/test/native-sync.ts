@@ -47,7 +47,7 @@ export class NativeSyncProbe {
   }
   async manual(enabled:boolean) {
     await this.guard();await this.store.repository.setMetadata('native-phase4-manual',enabled);
-    return enabled?'Automatic sync held for native interruption checks. Manual Sync still uses real Django.':'Automatic startup/resume/reconnect sync restored.';
+    return enabled?'Automatic sync held for native interruption checks. Manual Sync still uses real Django.':'Diagnostic hold removed. Your saved sync preference applies.';
   }
   async captureThree() {
     const batch=await this.guard();await this.offline();

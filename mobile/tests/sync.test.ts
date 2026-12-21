@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { migrate,Repository,canonical,commandHashInput } from '../src/db/repository';
 import { migrations } from '../src/db/schema';
+import { setSyncMode, syncMode, automaticAllowed } from '../src/sync/preference';
 import { SyncStore } from '../src/sync/store';
 import { SyncEngine,backoff } from '../src/sync/engine';
 import { checkSyncCoordination } from '../src/test/sync-coordination';
@@ -547,5 +548,47 @@ test('pulled event awaiting its receipt is not subtracted twice from provisional
     [{transaction_id:tx,fragment_index:0,fragment_final:true}],'cursor_2'),'cursor_1');
   const flock=await store.batch(batch.entity_uuid);assert.equal(flock?.pendingMortality,0);assert.equal(flock?.unresolvedOperations,1);assert.equal(flock?.payload.remaining_birds,98);
   assert.equal((await repo.db.first<{n:number}>('SELECT COUNT(*) n FROM pending_overlays'))?.n,1);assert.equal(await repo.queueCount(),1);
+ }finally{await repo.db.close();}
+});
+
+test('manual by default even before bootstrap, automatic is durable and account-specific', async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'sync-choice-'));
+ const path=join(dir,'a.db');
+ let {repo,store}=await setup(path);
+ const other=new Repository(hostDatabase(),{...identity, actorId:'23',deploymentId:randomUUID()});
+ try {
+  await migrate(other.db);await other.bindIdentity();
+  const engine=new SyncEngine({store,owner:'choice',uploadsEnabled:true,
+   authorize:async()=>assert.fail('unexpected authorization'),api:{async request(){assert.fail('unexpected request');}}});
+  for(let i=0;i<3;i++)assert.equal((await engine.run(undefined,'automatic')).status,'paused');
+  await setSyncMode(repo,'automatic');await repo.invalidateScope();await repo.db.close();
+  ({repo,store}=await setup(path));
+  assert.equal(await automaticAllowed(repo),true);assert.equal(await syncMode(other),'manual');
+  for(const key of ['native-phase4-manual','native-phase5-manual']){
+   await repo.setMetadata(key,true);assert.equal(await automaticAllowed(repo),false);
+   assert.equal(await syncMode(repo),'automatic');await repo.setMetadata(key,false);
+  }
+  assert.equal(await automaticAllowed(repo),true);
+  await repo.setMetadata('operational-sync-mode','corrupt');assert.equal(await syncMode(repo),'manual');
+ }finally{await other.db.close();await repo.db.close();rmSync(dir,{recursive:true});}
+});
+
+test('download cannot push or share an upload, changing to manual stops automatic work before claim',async()=>{
+ const {repo,store}=await setup();
+ try{
+  const s=await snapshot(store);await store.stageSnapshotPage(s.page,'snapshot_cursor',at);
+  await repo.saveDraftAndEnqueue(command,hash);
+  let calls=0;
+  const engine=new SyncEngine({store,owner:'choice',uploadsEnabled:true,now:()=>Date.parse(at),authorize:async()=>caps,
+   api:{async request(path){
+    assert.match(path,/changes/);calls++;
+    if(calls===2)await setSyncMode(repo,'manual');
+    return delta([],[],'cursor_'+(calls+1));
+   }}});
+  const download=engine.run(undefined,'download');
+  assert.equal((await engine.run()).status,'busy');assert.equal((await download).commands,0);
+  await setSyncMode(repo,'automatic');
+  await assert.rejects(engine.run(undefined,'automatic'),/sync_canceled/);
+  assert.equal(calls,2);assert.equal((await store.queue())[0]?.status,'queued');
  }finally{await repo.db.close();}
 });
