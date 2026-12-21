@@ -102,6 +102,9 @@ export default async function FinanceBatchAnalysisPage({ searchParams }: PagePro
             <MetricCard
               label="Full attributed cost"
               value={formatCurrency(report.summary.total_attributed_cost)}
+              detail={Number(report.summary.pending_allocation_cost) > 0
+                ? `Includes ${formatCurrency(report.summary.pending_allocation_cost)} awaiting allocation`
+                : undefined}
             />
             <MetricCard
               label="Net position"

@@ -1309,9 +1309,11 @@ function OverviewTab({
                 tone="green"
               />
               <ExecutiveMetric
-                label="Net Position"
+                label={profitabilityReport ? "Net Position" : "Partial Result"}
                 value={formatSignedCurrency(metrics.managementNetPosition)}
-                detail={`${formatLabel(metrics.profitabilityStatus)} result after all attributed costs`}
+                detail={profitabilityReport
+                  ? `${formatLabel(metrics.profitabilityStatus)} result after all attributed costs`
+                  : "Visible sales, inputs and selling costs only. Finance data unavailable."}
                 tone={metrics.managementNetPosition < 0 ? "red" : "navy"}
               />
             </div>
@@ -1387,6 +1389,12 @@ function OverviewTab({
                 Linked salary expenditures are payment records. Their payroll cost is
                 recognized once, then split across production, selling, and administration.
               </p>
+              {Number(profitabilityReport.pending_allocation_cost) > 0 && (
+                <p className="mt-3 rounded-lg bg-[var(--gold-soft)] px-4 py-3 text-sm leading-6">
+                  The total includes {formatCurrency(Number(profitabilityReport.pending_allocation_cost))} in
+                  estimated shares of recorded costs. Recalculation replaces these estimates with saved allocations.
+                </p>
+              )}
             </div>
             <Link
               href={`/finance/batches/${batch.id}`}

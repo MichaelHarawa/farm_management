@@ -17,7 +17,8 @@ from apps.finance.services.financial_capture import (record_financial_sale, reco
     record_financial_expenditure, record_financial_supplier_payment, record_financial_owner_contribution)
 from apps.finance.services.financial_values import exact_decimal
 from apps.finance.services.ledger import post_journal, reverse_journal, trial_balance
-from apps.finance.services.profitability import available_batch_cash, available_funding_source_cash
+from apps.finance.services.profitability import available_batch_cash, available_funding_source_cash, batch_portfolio_report
+from apps.finance.services.reporting import monthly_profitability_report
 from apps.poultry.models import Batch, Sales, SaleSellingCost
 
 
@@ -305,6 +306,21 @@ class FinancialCaptureTests(TestCase):
         self.assertTrue(all(row["balance"] == Decimal("0.00") for row in trial_balance()["accounts"]))
         historical = {row["code"]: row["balance"] for row in trial_balance(cutoff=date(2026, 1, 21))["accounts"]}
         self.assertEqual(historical["1000"], Decimal("75.00"))
+
+    def test_posted_admin_cost_is_in_monthly_and_batch_profit_once(self):
+        for post in [True, False]:
+            record_financial_expenditure(
+                submission_id=uuid.uuid4(), user=self.user, currency="MWK",
+                expenditure_date=date(2026, 1, 20), amount="125.01",
+                category_id=self.category.pk, accounting_nature=AccountingNature.INDIRECT_OPERATING_EXPENSE,
+                description="Office supplies", payee="Supplier", post=post,
+            )
+        report = monthly_profitability_report(self.period)
+        self.assertEqual(report["operating_costs"]["general_operating_expenses"], Decimal("125.01"))
+        self.assertEqual(report["other_costs"]["net_profit_after_recorded_tax"], Decimal("-125.01"))
+        summary = batch_portfolio_report([self.batch, self.other_batch])["summary"]
+        self.assertEqual(summary["total_production_cost"], Decimal("0.00"))
+        self.assertEqual(summary["management_net_position"], Decimal("-125.01"))
 
     def test_unposted_draft_has_no_payable_cash_cost_or_journal_effect(self):
         expense, created = record_financial_expenditure(submission_id=uuid.uuid4(), user=self.user, currency="MWK",

@@ -5,7 +5,7 @@ from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.http import QueryDict
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -27,6 +27,8 @@ from apps.finance.models import (
     EmployeeProfile,
     EmploymentType,
     ExpenditureCategory,
+    ExpenseRecognitionType,
+    ExpenseRecognitionSchedule,
     PeriodStatus,
     ReplacementReserveTransaction,
     ReserveTransactionType,
@@ -44,6 +46,7 @@ from apps.poultry.services.batch_lifecycle import (
     create_mortality_with_lifecycle,
     create_sale_with_lifecycle,
 )
+from apps.poultry.services.dashboard import poultry_dashboard
 from apps.finance.services.bird_days import recalculate_bird_day_snapshots
 from apps.finance.services.consumables import record_consumable_usage
 from apps.finance.services.depreciation import generate_depreciation_for_period
@@ -611,7 +614,18 @@ class FinanceServiceTests(TestCase):
         )
 
         generate_payroll_for_period(period, created_by=self.user)
+        before = batch_profitability(batch_a)
+        self.assertEqual(before["pending_allocation_cost"], Decimal("311538.46"))
+        self.assertEqual(before["total_production_cost"], Decimal("311538.46"))
+        monthly = monthly_profitability_report(period)
+        self.assertEqual(monthly["production"]["allocated_production_payroll"], Decimal("600000.00"))
+        self.assertEqual(monthly["production"]["active_batch_work_in_progress"], Decimal("600000.00"))
+        self.assertFalse(CostAllocation.objects.filter(accounting_period=period).exists())
         regenerate_allocations_for_period(period, generated_by=self.user)
+        after = batch_profitability(batch_a)
+        self.assertEqual(after["pending_allocation_cost"], Decimal("0.00"))
+        self.assertEqual(after["total_attributed_cost"], before["total_attributed_cost"])
+        self.assertEqual(monthly_profitability_report(period)["production"], monthly["production"])
         allocations = {
             allocation.batch_id: allocation.allocated_amount
             for allocation in CostAllocation.objects.filter(accounting_period=period)
@@ -619,6 +633,141 @@ class FinanceServiceTests(TestCase):
 
         self.assertEqual(allocations[batch_a.id], Decimal("311538.46"))
         self.assertEqual(allocations[batch_b.id], Decimal("288461.54"))
+
+    def test_costs_reconcile_before_and_after_allocation_and_across_months(self):
+        january = AccountingPeriod.objects.create(period_start=date(2026, 1, 1), period_end=date(2026, 1, 31))
+        february = AccountingPeriod.objects.create(period_start=date(2026, 2, 1), period_end=date(2026, 2, 28))
+        batch = self.batch(quantity=8)
+        batch.actual_quantity_received = 3
+        batch.save(update_fields=["actual_quantity_received"])
+        for month, price in [(1, "5.00"), (2, "7.00")]:
+            InputCosts.objects.create(
+                batch=batch, item="Feed", category="Feed", quantity=2, unit=5,
+                unit_measurement="kg", unit_cost=Decimal(price),
+                purchase_date=aware(date(2026, month, 2)), created_by=self.user,
+            )
+        for scope, amount, assigned in [
+            (SharedExpenseScope.SHARED_PRODUCTION, "30.00", None),
+            (SharedExpenseScope.SHARED_PRODUCTION, "20.00", batch),
+            (SharedExpenseScope.ADMIN_OVERHEAD, "10.01", None),
+        ]:
+            SharedExpense.objects.create(
+                description="Power", category="Utilities", expense_date=date(2026, 1, 12),
+                accounting_period=january, amount=Decimal(amount), scope=scope,
+                directly_assigned_batch=assigned, created_by=self.user,
+            )
+        SharedExpense.objects.create(
+            description="Equipment", category="Capital", expense_date=date(2026, 1, 12),
+            accounting_period=january, amount=Decimal("8000"), scope=SharedExpenseScope.SHARED_PRODUCTION,
+            recognition_type=ExpenseRecognitionType.CAPITAL_EXPENDITURE, created_by=self.user,
+        )
+        create_sale_with_lifecycle(batch_id=batch.pk, created_by=self.user, **self.sale_payload())
+        batch.refresh_from_db()
+        result = batch_profitability(batch)
+        self.assertEqual(result["total_production_cost"], Decimal("170.00"))
+        self.assertEqual(result["total_attributed_cost"], Decimal("180.01"))
+        self.assertEqual(result["break_even_remaining_price_all_costs"], Decimal("40.01"))
+        self.assertEqual(result["pending_allocation_cost"], Decimal("30.00"))
+        dashboard = poultry_dashboard({"date_from": "2026-01-01", "date_to": "2026-02-28", "stage": "all"})
+        self.assertEqual(dashboard["batches"][0]["recorded_costs_period"], Decimal("180.01"))
+        self.assertEqual(sum(dashboard["cost_breakdown"].values()), Decimal("180.01"))
+        report = monthly_profitability_report(january)
+        self.assertEqual(report["operational_metrics"]["birds_placed"], 3)
+        self.assertEqual(report["operational_metrics"]["feed_cost_per_bird"], Decimal("16.67"))
+        first = report["production"]
+        self.assertEqual(first["total_production_costs"], Decimal("100.00"))
+        self.assertEqual(first["active_batch_work_in_progress"], Decimal("66.67"))
+        self.assertEqual(first["cost_of_goods_sold"], Decimal("33.33"))
+        regenerate_allocations_for_period(january, generated_by=self.user)
+        self.assertEqual(batch_profitability(batch)["total_attributed_cost"], result["total_attributed_cost"])
+        self.assertEqual(monthly_profitability_report(january)["production"], first)
+        create_sale_with_lifecycle(batch_id=batch.pk, created_by=self.user, **self.sale_payload(
+            sale_date=aware(date(2026, 2, 19)), quantity_sold=2, amount_paid=Decimal("200.00"),
+        ))
+        second = monthly_profitability_report(february)["production"]
+        self.assertEqual(second["opening_work_in_progress"], Decimal("66.67"))
+        self.assertEqual(second["cost_of_goods_sold"], Decimal("136.67"))
+        self.assertEqual(second["active_batch_work_in_progress"], Decimal("0.00"))
+        self.assertEqual(monthly_profitability_report(january)["production"], first)
+
+    @override_settings(FINANCE_SALE_COST_SETTLEMENT=False, FINANCE_SALE_COST_REVERSALS=False)
+    def test_sale_expense_reduces_profit_even_without_payment_features(self):
+        period = AccountingPeriod.objects.create(period_start=date(2026, 1, 1), period_end=date(2026, 1, 31))
+        batch = self.batch()
+        create_sale_with_lifecycle(batch_id=batch.pk, created_by=self.user, **self.sale_payload(
+            selling_costs=[{"category": "transport", "amount": Decimal("15.00")}],
+        ))
+        report = monthly_profitability_report(period)
+        self.assertEqual(report["operating_costs"]["selling_distribution_costs"], Decimal("15.00"))
+        self.assertEqual(report["other_costs"]["net_profit_before_tax"], Decimal("85.00"))
+        self.assertEqual(batch_profitability(batch)["management_net_position"], Decimal("85.00"))
+
+    def test_unassigned_costs_remain_visible_without_a_production_batch(self):
+        period = AccountingPeriod.objects.create(period_start=date(2026, 1, 1), period_end=date(2026, 1, 31))
+        SharedExpense.objects.create(
+            description="Power", category="Utilities", expense_date=date(2026, 1, 12),
+            accounting_period=period, amount=Decimal("25.00"), scope=SharedExpenseScope.SHARED_PRODUCTION,
+            created_by=self.user,
+        )
+        report = monthly_profitability_report(period)
+        self.assertEqual(report["production"]["active_batch_work_in_progress"], Decimal("0.00"))
+        self.assertEqual(report["operating_costs"]["unassigned_production_costs"], Decimal("25.00"))
+        self.assertEqual(report["other_costs"]["net_profit_before_tax"], Decimal("-25.00"))
+
+    def test_prepaid_expense_and_shared_selling_without_sales_count_once(self):
+        period = AccountingPeriod.objects.create(period_start=date(2026, 1, 1), period_end=date(2026, 1, 31))
+        batch = self.batch()
+        rent = SharedExpense.objects.create(
+            description="House rent", category="Rent", expense_date=date(2026, 1, 1),
+            accounting_period=period, amount=Decimal("300.00"), scope=SharedExpenseScope.SHARED_PRODUCTION,
+            recognition_type=ExpenseRecognitionType.PREPAID_EXPENSE, created_by=self.user,
+        )
+        ExpenseRecognitionSchedule.objects.create(
+            source_expense=rent, benefit_start_date=date(2026, 1, 1), benefit_end_date=date(2026, 3, 31),
+            total_amount=rent.amount, accounting_period=period, amount_recognized=Decimal("100.00"),
+            remaining_deferred_amount=Decimal("200.00"),
+        )
+        SharedExpense.objects.create(
+            description="Marketing", category="Selling", expense_date=date(2026, 1, 12),
+            accounting_period=period, amount=Decimal("25.00"), scope=SharedExpenseScope.SELLING_EXPENSE,
+            created_by=self.user,
+        )
+        before = batch_profitability(batch)
+        self.assertEqual(before["total_production_cost"], Decimal("100.00"))
+        self.assertEqual(before["total_attributed_cost"], Decimal("125.00"))
+        self.assertEqual(before["pending_allocation_cost"], Decimal("25.00"))
+        regenerate_allocations_for_period(period, generated_by=self.user)
+        self.assertFalse(CostAllocation.objects.filter(shared_expense=rent).exists())
+        after = batch_profitability(batch)
+        self.assertEqual(after["pending_allocation_cost"], Decimal("0.00"))
+        self.assertEqual(after["total_attributed_cost"], Decimal("125.00"))
+        monthly = monthly_profitability_report(period)
+        self.assertEqual(monthly["production"]["active_batch_work_in_progress"], Decimal("100.00"))
+        self.assertEqual(monthly["other_costs"]["net_profit_after_recorded_tax"], Decimal("-25.00"))
+
+    def test_mortality_releases_the_remaining_work_in_progress(self):
+        period = AccountingPeriod.objects.create(period_start=date(2026, 1, 1), period_end=date(2026, 1, 31))
+        batch = self.batch(quantity=2)
+        InputCosts.objects.create(
+            batch=batch, item="Chicks", category="Chicks", quantity=2, unit=1,
+            unit_measurement="bird", unit_cost=Decimal("3500.00"),
+            purchase_date=aware(date(2026, 1, 1)), created_by=self.user,
+        )
+        create_mortality_with_lifecycle(
+            batch_id=batch.pk, created_by=self.user, mortality_date=aware(date(2026, 1, 10)),
+            quantity_dead=2, age_in_days=10, suspected_cause="Unknown",
+            description="Mortality test", action_taken="Recorded", reported_by_name="Manager",
+        )
+        monthly = monthly_profitability_report(period)
+        self.assertEqual(monthly["production"]["active_batch_work_in_progress"], Decimal("0.00"))
+        self.assertEqual(monthly["production"]["cost_of_goods_sold"], Decimal("7000.00"))
+        self.assertEqual(monthly["other_costs"]["net_profit_after_recorded_tax"], Decimal("-7000.00"))
+
+    def test_tiny_costs_are_shared_without_overcharging_any_batch(self):
+        shares = allocate_amount_by_driver(Decimal("0.03"), {key: 1 for key in range(5)})
+        self.assertEqual(sum(shares.values()), Decimal("0.03"))
+        self.assertEqual(min(shares.values()), Decimal("0.00"))
+        self.assertEqual(max(shares.values()), Decimal("0.01"))
 
     def test_ad_hoc_labour_scope_rules(self):
         period = AccountingPeriod.objects.create(
@@ -879,10 +1028,8 @@ class FinanceServiceTests(TestCase):
             reported_by_name="Supervisor",
         )
 
-        # Collection totals now come from the append-only payment ledger.
-        # Includes unified expenditure attribution, management-period discovery,
-        # and one grouped asset-depreciation breakdown query (no per-batch N+1).
-        with self.assertNumQueries(17):
+        # One grouped set of cost, payment and flock queries for both batches.
+        with self.assertNumQueries(14):
             report = batch_portfolio_report([batch_a, batch_b])
         summary = report["summary"]
 
@@ -1221,12 +1368,19 @@ class FinanceServiceTests(TestCase):
         batch.status = BatchStatus.CLOSED
         batch.closed_at = timezone.now()
         batch.save(update_fields=["status", "closed_at", "updated_at"])
+        SharedExpense.objects.create(
+            description="Office", category="Administration", expense_date=date(2026, 1, 12),
+            accounting_period=period, amount=Decimal("10.00"), scope=SharedExpenseScope.ADMIN_OVERHEAD,
+            created_by=self.user,
+        )
         snapshot = create_final_snapshot(
             batch,
             accounting_period=period,
             generated_by=self.user,
         )
         frozen_net_position = snapshot.management_net_position
+        self.assertEqual(frozen_net_position, Decimal("-10.00"))
+        self.assertEqual(dashboard_indicators()["closed_batch_profit"], frozen_net_position)
         SharedExpense.objects.create(
             description="Late unposted transport",
             category="Transport",

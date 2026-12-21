@@ -259,9 +259,19 @@ export default function PoultryGuidesPage() {
               <ol className="list-decimal pl-5 text-sm space-y-1">
                 <li>Click &quot;Add input cost&quot;</li>
                 <li>Choose category (feed, drug, transport...)</li>
-                <li>Enter item, quantity, unit cost, date, and optional notes</li>
-                <li>Save — it automatically updates batch and overall profitability</li>
+                <li>Enter the number of packs, units per pack, unit price, and purchase date.</li>
+                <li>Check the total before saving. Two 50 kg bags at MWK 250 per kg cost MWK 25,000.</li>
               </ol>
+              <p className="mt-4 text-sm">
+                Enter each purchase once. A linked finance entry already includes the poultry input.
+                For items purchased into stock, the cost enters production when you issue them to the batch.
+                Returns reduce that cost.
+              </p>
+              <p className="mt-3 text-sm">
+                The net position compares sales to all batch costs so far, including costs for birds still on the farm.
+                The monthly profit report carries the production cost of unsold birds forward as work in progress.
+                Shared costs awaiting allocation use estimated shares until the period is recalculated.
+              </p>
             </div>
           </details>
 

@@ -61,7 +61,13 @@ export default async function FinanceBatchProfitabilityPage({ params }: PageProp
       </div>
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
         <MetricCard label="Revenue" value={formatCurrency(report.revenue)} />
-        <MetricCard label="Full attributed cost" value={formatCurrency(report.total_attributed_cost)} />
+        <MetricCard
+          label="Full attributed cost"
+          value={formatCurrency(report.total_attributed_cost)}
+          detail={Number(report.pending_allocation_cost) > 0
+            ? `Includes ${formatCurrency(report.pending_allocation_cost)} awaiting allocation`
+            : undefined}
+        />
         <MetricCard label="Net position" value={formatCurrency(report.management_net_position)} />
         <MetricCard
           label="Cost / survived bird"
@@ -86,7 +92,7 @@ export default async function FinanceBatchProfitabilityPage({ params }: PageProp
               ["Production cost per survived bird", report.cost_per_survived_bird === null ? "N/A" : formatCurrency(report.cost_per_survived_bird)],
               ["Production gross profit", formatCurrency(report.batch_gross_profit)],
               ["Gross margin", formatPercent(report.batch_gross_margin_percent)],
-              ["Profit per bird sold", formatCurrency(report.profit_per_bird_sold)],
+              ["Gross result per bird sold", report.profit_per_bird_sold === null ? "N/A" : formatCurrency(report.profit_per_bird_sold)],
             ]}
           />
           <p className="mt-4 text-xs leading-5 text-[var(--navy-muted)]">
@@ -111,9 +117,9 @@ export default async function FinanceBatchProfitabilityPage({ params }: PageProp
             ]}
           />
           <p className="mt-4 text-xs leading-5 text-[var(--navy-muted)]">
-            Production follows its stored allocation drivers. Administration uses
-            bird-days; selling, finance costs, and tax use revenue share (falling back
-            to bird-days where a period has no sales).
+            Open periods include estimates for shared costs awaiting allocation.
+            Administration follows bird-days. Selling, finance costs, and tax follow
+            revenue share or bird-days when there are no sales.
           </p>
         </Panel>
         <Panel title="Collections And BI">
@@ -122,7 +128,8 @@ export default async function FinanceBatchProfitabilityPage({ params }: PageProp
               ["Cash collected", formatCurrency(report.cash_collected)],
               ["Receivables", formatCurrency(report.accounts_receivable)],
               ["Collection rate", formatPercent(report.collection_rate_percent)],
-              ["Contribution break-even per remaining bird", formatCurrency(report.break_even_selling_price_per_remaining_bird)],
+              ["All recorded costs per remaining bird after sales", report.break_even_remaining_price_all_costs == null ? "N/A" : formatCurrency(report.break_even_remaining_price_all_costs)],
+              ["Contribution break-even per remaining bird", report.break_even_selling_price_per_remaining_bird === null ? "N/A" : formatCurrency(report.break_even_selling_price_per_remaining_bird)],
               ["Revenue needed for contribution break-even", formatCurrency(report.additional_revenue_required_to_break_even)],
             ]}
           />

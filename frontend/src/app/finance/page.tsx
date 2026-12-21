@@ -29,6 +29,8 @@ export default async function FinanceDashboardPage({ searchParams }: { searchPar
   const analysis = dashboard.batch_analysis;
   const summary = analysis.portfolio.summary;
   const overview = dashboard.overview;
+  const complete = analysis.portfolio.profitability_status === "final";
+  const provisionalCosts = parseDecimal(summary.pending_allocation_cost);
 
   return (
     <FinancePageShell
@@ -50,9 +52,16 @@ export default async function FinanceDashboardPage({ searchParams }: { searchPar
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <MetricCard label="Total mortality" value={String(summary.mortality)} tone={summary.mortality > 0 ? "warning" : "default"} detail={`${summary.mortality_rate_percent ?? "N/A"}% of birds placed`} />
           <MetricCard label="Total costs" value={formatCurrency(summary.total_attributed_cost)} detail="Production, selling, administration, finance, and tax" />
-          <MetricCard label="Gross profit" value={formatCurrency(summary.batch_gross_profit)} tone={parseDecimal(summary.batch_gross_profit) < 0 ? "danger" : "positive"} detail="Sales less direct and allocated production costs" />
-          <MetricCard label="Net profit" value={formatCurrency(summary.management_net_position)} tone={parseDecimal(summary.management_net_position) < 0 ? "danger" : "positive"} detail="After selling costs, salaries, administration, finance costs, and recorded tax" />
+          <MetricCard label={complete ? "Gross profit" : "Sales less production costs"} value={formatCurrency(summary.batch_gross_profit)} tone={parseDecimal(summary.batch_gross_profit) < 0 ? "danger" : "positive"} detail="Sales less direct and allocated production costs" />
+          <MetricCard label={complete ? "Net profit" : "Net position to date"} value={formatCurrency(summary.management_net_position)} tone={parseDecimal(summary.management_net_position) < 0 ? "danger" : "positive"} detail="After selling costs, salaries, administration, finance costs, and recorded tax" />
         </div>
+
+        {!complete && (
+          <p className="rounded-lg bg-[var(--gold-soft)] p-4 text-sm leading-6">
+            The net position includes costs for birds still on the farm. Final profit depends on future sales and costs.
+            {provisionalCosts > 0 && ` The total includes ${formatCurrency(provisionalCosts)} in estimated shares of recorded costs awaiting allocation.`}
+          </p>
+        )}
 
         <section className="grid gap-5 xl:grid-cols-2">
           <Panel title="Where money used by these batches came from">
@@ -78,15 +87,15 @@ export default async function FinanceDashboardPage({ searchParams }: { searchPar
                 { label: "Mortality", value: `${row.mortality} · ${row.mortality_rate_percent ?? "N/A"}%` },
                 { label: "Production cost", value: formatCurrency(row.total_production_cost) },
                 { label: "Cost to sell", value: formatCurrency(row.total_selling_cost) },
-                { label: "Gross profit", value: formatCurrency(row.batch_gross_profit) },
+                { label: "Gross result", value: formatCurrency(row.batch_gross_profit) },
                 { label: "Break-even / bird", value: row.break_even_price_per_bird_all_costs === null ? "N/A" : formatCurrency(row.break_even_price_per_bird_all_costs) },
-                { label: "Remaining-bird price", value: row.break_even_selling_price_per_remaining_bird === null ? "N/A" : formatCurrency(row.break_even_selling_price_per_remaining_bird) },
+                { label: "Remaining-bird price", value: row.break_even_remaining_price_all_costs === null ? "N/A" : formatCurrency(row.break_even_remaining_price_all_costs) },
               ],
             }))}
           />
           <div className="hidden overflow-x-auto xl:block">
             <table className="w-full min-w-[1120px] text-left text-sm">
-              <thead><tr className="border-b"><th className="p-3">Batch</th><th className="p-3 text-right">Mortality</th><th className="p-3 text-right">Production cost</th><th className="p-3 text-right">Cost to sell</th><th className="p-3 text-right">Gross profit</th><th className="p-3 text-right">Net profit</th><th className="p-3 text-right">Break-even / bird</th><th className="p-3 text-right">Remaining-bird price needed</th></tr></thead>
+              <thead><tr className="border-b"><th className="p-3">Batch</th><th className="p-3 text-right">Mortality</th><th className="p-3 text-right">Production cost</th><th className="p-3 text-right">Cost to sell</th><th className="p-3 text-right">Gross result</th><th className="p-3 text-right">Net position</th><th className="p-3 text-right">Break-even / bird</th><th className="p-3 text-right">Remaining-bird price needed</th></tr></thead>
               <PaginatedTableBody columnCount={8} itemLabel="batch results">{analysis.portfolio.results.map((row) => <tr key={row.batch} className="border-b">
                 <td className="p-3"><Link className="font-bold underline" href={`/finance/batches/${row.batch}`}>{row.batch_id}</Link><span className="block text-xs text-[var(--navy-muted)]">{formatLabel(row.profitability_status)}</span></td>
                 <td className="p-3 text-right">{row.mortality} <span className="block text-xs text-[var(--navy-muted)]">{row.mortality_rate_percent ?? "N/A"}%</span></td>
@@ -95,11 +104,15 @@ export default async function FinanceDashboardPage({ searchParams }: { searchPar
                 <td className="p-3 text-right font-bold">{formatCurrency(row.batch_gross_profit)}</td>
                 <td className="p-3 text-right font-bold">{formatCurrency(row.management_net_position)}</td>
                 <td className="p-3 text-right">{row.break_even_price_per_bird_all_costs === null ? "N/A" : formatCurrency(row.break_even_price_per_bird_all_costs)}</td>
-                <td className="p-3 text-right">{row.break_even_selling_price_per_remaining_bird === null ? "N/A" : formatCurrency(row.break_even_selling_price_per_remaining_bird)}</td>
+                <td className="p-3 text-right">{row.break_even_remaining_price_all_costs === null ? "N/A" : formatCurrency(row.break_even_remaining_price_all_costs)}</td>
               </tr>)}</PaginatedTableBody>
             </table>
           </div>
-          <p className="mt-4 rounded-lg bg-[var(--gold-soft)] p-4 text-sm leading-6"><strong>Pricing guide:</strong> the fully loaded break-even estimate is {summary.break_even_price_per_bird_all_costs === null ? "unavailable until a survivor denominator exists" : `${formatCurrency(summary.break_even_price_per_bird_all_costs)} per survived bird`}. The price needed on remaining birds is {summary.break_even_selling_price_per_remaining_bird === null ? "not applicable" : formatCurrency(summary.break_even_selling_price_per_remaining_bird)} based on costs already incurred and revenue already recorded.</p>
+          <p className="mt-4 rounded-lg bg-[var(--gold-soft)] p-4 text-sm leading-6">
+            {summary.break_even_remaining_price_all_costs == null
+              ? "There are no remaining birds to sell."
+              : <>Each remaining bird would need to sell for <strong>{formatCurrency(summary.break_even_remaining_price_all_costs)}</strong> on average to cover all recorded costs after sales to date. This assumes all remaining birds sell and excludes future costs.</>}
+          </p>
         </Panel>
       </>}
 

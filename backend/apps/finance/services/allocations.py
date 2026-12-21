@@ -3,7 +3,7 @@ from __future__ import annotations
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
-from django.db.models import DecimalField, ExpressionWrapper, F, Sum
+from django.db.models import DecimalField, ExpressionWrapper, F, Q, Sum
 from django.utils import timezone
 
 from apps.poultry.models import PaymentStatus, Sales
@@ -20,6 +20,10 @@ from ..models import (
     ConsumableUsageScope,
     CostAllocation,
     CostScope,
+    ExpenseRecognitionType,
+    ExpenditureStatus,
+    FinancePaymentStatus,
+    LabourWorkflowStatus,
     PayrollEntry,
     PeriodStatus,
     SharedExpense,
@@ -28,12 +32,38 @@ from ..models import (
 from .bird_days import CALCULATION_VERSION, recalculate_bird_day_snapshots
 
 
-ALLOCATION_VERSION = "allocation-v1"
+ALLOCATION_VERSION = "allocation-v2"
 CENT = Decimal("0.01")
 
 
 def _money(value: Decimal) -> Decimal:
     return value.quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+DEFERRED = [
+    ExpenseRecognitionType.CAPITAL_EXPENDITURE,
+    ExpenseRecognitionType.PREPAID_EXPENSE,
+    ExpenseRecognitionType.SHARED_CONSUMABLE,
+]
+VOID = [FinancePaymentStatus.CANCELLED, FinancePaymentStatus.REVERSED]
+
+
+def recognized_labour():
+    return AdHocLabourPayment.objects.exclude(
+        workflow_status=LabourWorkflowStatus.REVERSED
+    ).exclude(payment_status__in=VOID).filter(
+        Q(expenditure__isnull=True) | Q(expenditure__status=ExpenditureStatus.POSTED)
+    )
+
+
+def recognized_expenses():
+    return SharedExpense.objects.exclude(recognition_type__in=DEFERRED).exclude(
+        payment_status__in=VOID
+    ).filter(Q(expenditure__isnull=True) | Q(expenditure__status=ExpenditureStatus.POSTED))
+
+
+def production_depreciation_amount(entry: AssetDepreciationEntry) -> Decimal:
+    return _money(entry.period_depreciation * entry.asset.production_percentage / Decimal("100"))
 
 
 def allocate_amount_by_driver(
@@ -49,19 +79,16 @@ def allocate_amount_by_driver(
     if amount == Decimal("0.00") or total_driver == Decimal("0"):
         return {}
 
-    allocations: dict[int, Decimal] = {}
-    ordered_keys = sorted(clean_drivers)
-    allocated_total = Decimal("0.00")
-
-    for key in ordered_keys[:-1]:
-        share = _money(amount * clean_drivers[key] / total_driver)
-        allocations[key] = share
-        allocated_total += share
-
-    last_key = ordered_keys[-1]
-    allocations[last_key] = _money(amount - allocated_total)
-
-    return allocations
+    # Give leftover pennies to the largest fractional shares. Rounding each
+    # share independently can leave the last batch with a negative cost.
+    cents = int(abs(_money(amount)) / CENT)
+    exact = {key: cents * value / total_driver for key, value in clean_drivers.items()}
+    whole = {key: int(value) for key, value in exact.items()}
+    ranked = sorted(exact, key=lambda key: (whole[key] - exact[key], key))
+    for key in ranked[:cents - sum(whole.values())]:
+        whole[key] += 1
+    sign = -1 if amount < 0 else 1
+    return {key: sign * whole[key] * CENT for key in sorted(whole)}
 
 
 def _driver_map(period: AccountingPeriod) -> dict[int, Decimal]:
@@ -201,6 +228,13 @@ def _allocate_by_revenue_share(
     depreciation_entry: AssetDepreciationEntry | None = None,
 ) -> list[CostAllocation]:
     drivers = _sales_revenue_drivers(period)
+    if not drivers:
+        return _allocate_by_bird_days(
+            period=period, amount=amount, source_type=source_type, generated_by=generated_by,
+            payroll_entry=payroll_entry, ad_hoc_labour_payment=ad_hoc_labour_payment,
+            shared_expense=shared_expense, consumable_usage=consumable_usage,
+            depreciation_entry=depreciation_entry,
+        )
     total = _total_driver(drivers)
     shares = allocate_amount_by_driver(_money(amount), drivers)
     allocations = []
@@ -324,7 +358,7 @@ def regenerate_allocations_for_period(
             )
         )
 
-    for labour in AdHocLabourPayment.objects.filter(accounting_period=period):
+    for labour in recognized_labour().filter(accounting_period=period):
         if _source_locked({"ad_hoc_labour_payment": labour}):
             continue
 
@@ -380,7 +414,7 @@ def regenerate_allocations_for_period(
                 )
             )
 
-    for expense in SharedExpense.objects.filter(accounting_period=period):
+    for expense in recognized_expenses().filter(accounting_period=period):
         if _source_locked({"shared_expense": expense}):
             continue
 
@@ -508,11 +542,7 @@ def regenerate_allocations_for_period(
         }:
             continue
 
-        production_amount = _money(
-            depreciation.period_depreciation
-            * asset.production_percentage
-            / Decimal("100.00")
-        )
+        production_amount = production_depreciation_amount(depreciation)
         if production_amount <= Decimal("0.00"):
             continue
 

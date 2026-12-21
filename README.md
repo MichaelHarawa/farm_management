@@ -86,7 +86,7 @@ The system currently focuses on poultry production with integrated farm-wide fin
 
 Data flows:
 1. Operational events (sales, mortality, feed, costs) recorded via poultry APIs.
-2. Finance services compute direct + allocated costs using stored allocation rows.
+2. Finance services combine direct costs, stored allocations and provisional shares for open periods.
 3. Reports and batch detail pages consume authoritative snapshots / live calculations.
 
 ---
@@ -277,7 +277,14 @@ The system distinguishes:
 - **Allocation**: Bird-day (or other driver) based `CostAllocation` rows for shared costs. Exact remainder reconciliation is enforced.
 - **Cash vs Accounting**: Consumable lots stay in inventory until usage is recognized. Capital items are capitalized and depreciated.
 
-Full details and worked examples are documented in the current root README (sections on Bird-Day Allocation, Consumables, Assets, Payroll, etc.) and the batch/monthly finance reports.
+### Reconciling poultry costs and profit
+
+- The input total is quantity × units per pack × unit cost. For a linked purchase the posted beneficiary shares carry the cost. Unlinked historical inputs use the original amount. A payment or funding transfer never adds the cost again.
+- Production includes direct inputs and labour, assigned indirect costs, shared production, production payroll, depreciation and consumables used less returns. A capital purchase enters through depreciation. A prepayment enters through its recognition schedule.
+- In an open period, missing shared allocations use the recorded driver across all eligible batches, even when viewing only one. Recalculation replaces these estimates with saved shares. If there is no eligible flock, the monthly report shows the cost separately.
+- Batch net position equals non-cancelled sales less production, selling, administration, finance costs and recorded tax. Until the flock is sold, this includes costs for unsold birds. The remaining-bird price covers the shortfall on costs recorded so far and excludes future costs.
+- Monthly cost of sales equals opening work in progress plus the period’s production costs less closing work in progress. At each cutoff, unsold birds carry their share of cumulative production costs using actual arrivals, approved adjustments, deaths and valid bird sales. For example, with MWK 100 of production cost and one of three surviving birds sold, MWK 66.67 remains in work in progress and MWK 33.33 enters cost of sales.
+- Monthly net profit deducts selling and other operating costs, finance costs and recorded tax from gross profit. Open reports are read-only. Closed reports retain the snapshots recorded at close.
 
 ---
 

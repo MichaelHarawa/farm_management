@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from decimal import Decimal
+from collections import defaultdict
+from decimal import Decimal, ROUND_CEILING
 from typing import Iterable
 
 from django.conf import settings
@@ -8,11 +9,10 @@ from django.db import transaction
 from rest_framework.exceptions import ValidationError
 
 
-from django.db.models import DecimalField, ExpressionWrapper, F, OuterRef, Q, Subquery, Sum
-from django.db.models.functions import Coalesce
+from django.db.models import DecimalField, ExpressionWrapper, F, Q, Sum
 from django.utils import timezone
 from apps.mobile_sync.writers import sync_atomic
-from .inventory_reporting import stock_returns, stock_losses, movement_cost
+from .recognized_costs import PRE_PRODUCTION_STATUSES, batch_cost_lines, cost_periods
 
 from apps.poultry.models import (
     Batch,
@@ -40,35 +40,19 @@ from ..models import (
 from ..models import (
     AccountingNature,
     AccountingPeriod,
-    AdHocLabourPayment,
     AllocationSourceType,
-    AssetDepreciationEntry,
     BatchProfitabilitySnapshot,
-    BirdDaySnapshot,
-    ConsumableUsage,
-    ConsumableUsageScope,
     CostAllocation,
-    CostScope,
-    ExpenseRecognitionType,
     Expenditure,
     ExpenditureStatus,
-    PayrollEntry,
-    SharedExpense,
-    SharedExpenseScope,
 )
-from apps.poultry.services.batch_lifecycle import BirdBalance, calculate_bird_balance
-from .bird_days import calculate_batch_bird_days
+from apps.poultry.services.batch_lifecycle import BirdBalance
 from .funding_attribution import expenditure_payment_beneficiary_shares
 from .warnings import finance_warning
-from .financial_values import accounting_calendar, business_date
+from .financial_values import accounting_calendar
 
 
 ZERO = Decimal("0.00")
-PRE_PRODUCTION_STATUSES = {
-    BatchStatus.BOOKED,
-    BatchStatus.DELIVERED,
-    BatchStatus.PLANNED,
-}
 
 
 def money(value: Decimal | int | None) -> Decimal:
@@ -182,151 +166,9 @@ def receivables(batch: Batch) -> Decimal:
     return money(sales_revenue(batch) - cash_collected(batch))
 
 
-def direct_labour_total(batch: Batch) -> Decimal:
-    return money(
-        AdHocLabourPayment.objects.filter(
-            batch=batch,
-            cost_scope=CostScope.BATCH_DIRECT,
-        ).aggregate(total=Sum("payment_amount"))["total"]
-    )
-
-
-def direct_production_expense_total(batch: Batch) -> Decimal:
-    return money(
-        SharedExpense.objects.filter(
-            directly_assigned_batch=batch,
-            scope=SharedExpenseScope.SHARED_PRODUCTION,
-        ).aggregate(total=Sum("amount"))["total"]
-    )
-
-
-def direct_consumable_usage_total(batch: Batch) -> Decimal:
-    return money(
-        ConsumableUsage.objects.filter(
-            batch=batch,
-            usage_scope=ConsumableUsageScope.BATCH_DIRECT,
-        ).aggregate(total=Sum("recognized_cost"))["total"]
-    ) - movement_cost(stock_returns().filter(batch=batch))
-
-
-def production_allocation_filter(*, include_direct=False):
-    """Shared source classification for portfolio and monthly WIP.
-
-    Payment/register mirrors, selling/admin allocations and inventory purchases
-    are not production cost. Direct expenditure shares are included only when
-    building WIP, not again in the portfolio's allocated-production component.
-    """
-    natures = [AccountingNature.INDIRECT_OPERATING_EXPENSE]
-    if include_direct:
-        natures.append(AccountingNature.DIRECT_COST)
-    return (Q(source_type=AllocationSourceType.PAYROLL)
-        | Q(source_type=AllocationSourceType.AD_HOC_LABOUR,
-            ad_hoc_labour_payment__cost_scope=CostScope.SHARED_PRODUCTION)
-        | Q(source_type=AllocationSourceType.SHARED_EXPENSE,
-            shared_expense__scope=SharedExpenseScope.SHARED_PRODUCTION,
-            shared_expense__directly_assigned_batch__isnull=True)
-        | Q(source_type=AllocationSourceType.CONSUMABLE_USAGE,
-            consumable_usage__usage_scope=ConsumableUsageScope.SHARED_PRODUCTION)
-        | Q(source_type=AllocationSourceType.DEPRECIATION)
-        | Q(source_type=AllocationSourceType.EXPENDITURE, expenditure__status=ExpenditureStatus.POSTED,
-            expenditure__accounting_nature__in=natures, expenditure__payroll_entry__isnull=True,
-            expenditure__legacy_shared_expense__isnull=True))
-
-
-def allocated_production_total(batch: Batch) -> Decimal:
-    payroll = CostAllocation.objects.filter(
-        batch=batch,
-        source_type=AllocationSourceType.PAYROLL,
-    )
-    shared_labour = CostAllocation.objects.filter(
-        batch=batch,
-        source_type=AllocationSourceType.AD_HOC_LABOUR,
-        ad_hoc_labour_payment__cost_scope=CostScope.SHARED_PRODUCTION,
-    )
-    shared_expenses = CostAllocation.objects.filter(
-        batch=batch,
-        source_type=AllocationSourceType.SHARED_EXPENSE,
-        shared_expense__scope=SharedExpenseScope.SHARED_PRODUCTION,
-        shared_expense__directly_assigned_batch__isnull=True,
-    )
-    consumables = CostAllocation.objects.filter(
-        batch=batch,
-        source_type=AllocationSourceType.CONSUMABLE_USAGE,
-        consumable_usage__usage_scope=ConsumableUsageScope.SHARED_PRODUCTION,
-    )
-    depreciation = CostAllocation.objects.filter(
-        batch=batch,
-        source_type=AllocationSourceType.DEPRECIATION,
-    )
-    indirect_expenditures = CostAllocation.objects.filter(
-        batch=batch,
-        source_type=AllocationSourceType.EXPENDITURE,
-        expenditure__status=ExpenditureStatus.POSTED,
-        expenditure__accounting_nature=AccountingNature.INDIRECT_OPERATING_EXPENSE,
-        # Payroll and legacy-expense expenditures are payment/register mirrors.
-        # Their economic cost is recognized from the linked source record below,
-        # so an expenditure allocation must never recognize the same cost again.
-        expenditure__payroll_entry__isnull=True,
-        expenditure__legacy_shared_expense__isnull=True,
-    )
-    return money(
-        payroll.aggregate(total=Sum("allocated_amount"))["total"]
-    ) + money(shared_labour.aggregate(total=Sum("allocated_amount"))["total"]) + money(
-        shared_expenses.aggregate(total=Sum("allocated_amount"))["total"]
-    ) + money(
-        consumables.aggregate(total=Sum("allocated_amount"))["total"]
-    ) + money(
-        depreciation.aggregate(total=Sum("allocated_amount"))["total"]
-    ) + money(
-        indirect_expenditures.aggregate(total=Sum("allocated_amount"))["total"]
-    )
-
-
 def selling_cost_total(batch: Batch) -> Decimal:
-    direct_labour = AdHocLabourPayment.objects.filter(
-        batch=batch,
-        cost_scope=CostScope.SELLING_AND_DISTRIBUTION,
-    )
-    shared_labour = CostAllocation.objects.filter(
-        batch=batch,
-        source_type=AllocationSourceType.AD_HOC_LABOUR,
-        ad_hoc_labour_payment__cost_scope=CostScope.SELLING_AND_DISTRIBUTION,
-        ad_hoc_labour_payment__batch__isnull=True,
-    )
-    direct_expenses = SharedExpense.objects.filter(
-        directly_assigned_batch=batch,
-        scope=SharedExpenseScope.SELLING_EXPENSE,
-    )
-    shared_expenses = CostAllocation.objects.filter(
-        batch=batch,
-        source_type=AllocationSourceType.SHARED_EXPENSE,
-        shared_expense__scope=SharedExpenseScope.SELLING_EXPENSE,
-        shared_expense__directly_assigned_batch__isnull=True,
-    )
-    direct_consumables = ConsumableUsage.objects.filter(
-        batch=batch,
-        usage_scope=ConsumableUsageScope.SELLING_AND_DISTRIBUTION,
-    )
-    shared_consumables = CostAllocation.objects.filter(
-        batch=batch,
-        source_type=AllocationSourceType.CONSUMABLE_USAGE,
-        consumable_usage__usage_scope=(
-            ConsumableUsageScope.SELLING_AND_DISTRIBUTION
-        ),
-        consumable_usage__batch__isnull=True,
-    )
-    sale_specific_costs = SaleSellingCost.objects.filter(
-        sale__batch=batch,
-    ).exclude(sale__payment_status=PaymentStatus.CANCELLED)
-    return (
-        money(direct_labour.aggregate(total=Sum("payment_amount"))["total"])
-        + money(shared_labour.aggregate(total=Sum("allocated_amount"))["total"])
-        + money(direct_expenses.aggregate(total=Sum("amount"))["total"])
-        + money(shared_expenses.aggregate(total=Sum("allocated_amount"))["total"])
-        + money(direct_consumables.aggregate(total=Sum("recognized_cost"))["total"])
-        + money(shared_consumables.aggregate(total=Sum("allocated_amount"))["total"])
-        + money(sale_specific_costs.aggregate(total=Sum("amount"))["total"])
-            )
+    lines = batch_cost_lines([batch.pk], cost_periods([batch]))
+    return money(sum((line.amount for line in lines if line.kind == "selling"), ZERO))
 
 
 @transaction.atomic
@@ -564,80 +406,7 @@ def _apply_final_snapshot(
     return row
 
 
-def _percentage_amount(queryset, percentage_field: str) -> Decimal:
-    return money(
-        queryset.aggregate(
-            total=Sum(
-                ExpressionWrapper(
-                    F("period_depreciation")
-                    * F(percentage_field)
-                    / Decimal("100.00"),
-                    output_field=DecimalField(max_digits=16, decimal_places=2),
-                )
-            )
-        )["total"]
-    )
-
-
-def _payroll_percentage_amount(period: AccountingPeriod, field: str) -> Decimal:
-    return money(
-        PayrollEntry.objects.filter(accounting_period=period).aggregate(
-            total=Sum(
-                ExpressionWrapper(
-                    F("total_employer_cost") * F(field) / Decimal("100.00"),
-                    output_field=DecimalField(max_digits=16, decimal_places=2),
-                )
-            )
-        )["total"]
-    )
-
-
-def _period_batch_drivers(period: AccountingPeriod) -> tuple[dict[int, Decimal], dict[int, Decimal]]:
-    """Return stable bird-day and revenue drivers for every flock in a period."""
-
-    candidates = list(
-        Batch.objects.filter(entry_date__date__lte=period.period_end)
-        .filter(Q(closed_at__isnull=True) | Q(closed_at__date__gte=period.period_start))
-        .exclude(status__in=PRE_PRODUCTION_STATUSES)
-    )
-    snapshots = {
-        snapshot.batch_id: Decimal(snapshot.bird_days)
-        for snapshot in BirdDaySnapshot.objects.filter(
-            accounting_period=period,
-            batch_id__in=[batch.pk for batch in candidates],
-        )
-    }
-    bird_days: dict[int, Decimal] = {}
-    for candidate in candidates:
-        if candidate.pk in snapshots:
-            bird_days[candidate.pk] = snapshots[candidate.pk]
-            continue
-        try:
-            bird_days[candidate.pk] = Decimal(
-                calculate_batch_bird_days(candidate, period)["bird_days"]
-            )
-        except ValueError:
-            bird_days[candidate.pk] = ZERO
-
-    revenue_expression = ExpressionWrapper(
-        F("quantity_sold") * F("unit_price"),
-        output_field=DecimalField(max_digits=16, decimal_places=2),
-    )
-    revenue = {
-        item["batch_id"]: money(item["total"])
-        for item in Sales.objects.filter(
-            batch_id__in=[batch.pk for batch in candidates],
-            sale_date__date__gte=period.period_start,
-            sale_date__date__lte=period.period_end,
-        )
-        .exclude(payment_status=PaymentStatus.CANCELLED)
-        .values("batch_id")
-        .annotate(total=Sum(revenue_expression))
-    }
-    return bird_days, revenue
-
-
-def _management_overhead_by_batch(batches: list[Batch]) -> dict[int, dict]:
+def _management_overhead_by_batch(batches: list[Batch], periods) -> dict[int, dict]:
     """Attribute whole-farm costs for a management net-position view.
 
     Stored direct and production allocations remain authoritative. Central costs are
@@ -664,106 +433,20 @@ def _management_overhead_by_batch(batches: list[Batch]) -> dict[int, dict]:
     if not batches:
         return result
 
-    earliest = min(business_date(batch.entry_date) for batch in batches)
-    latest = max(
-        (business_date(batch.closed_at) if batch.closed_at else timezone.localdate())
-        for batch in batches
-    )
-    periods = AccountingPeriod.objects.filter(
-        period_end__gte=earliest,
-        period_start__lte=latest,
-    ).order_by("period_start")
-
-    for period in periods:
-        bird_days, revenue = _period_batch_drivers(period)
+    for ctx in periods:
+        period = ctx.period
+        bird_days, revenue = ctx.drivers
         bird_day_total = sum(bird_days.values(), ZERO)
         revenue_total = sum(revenue.values(), ZERO)
-        asset_entries = AssetDepreciationEntry.objects.filter(accounting_period=period)
-
-        admin_pools = {
-            "administration_payroll": _payroll_percentage_amount(
-                period, "administration_percentage"
-            ),
-            "administration_labour": money(
-                AdHocLabourPayment.objects.filter(
-                    accounting_period=period,
-                    cost_scope=CostScope.FARM_ADMINISTRATION,
-                ).aggregate(total=Sum("payment_amount"))["total"]
-            ),
-            "administration_consumables": money(
-                ConsumableUsage.objects.filter(
-                    accounting_period=period,
-                    usage_scope=ConsumableUsageScope.ADMINISTRATION,
-                ).aggregate(total=Sum("recognized_cost"))["total"]
-            ) - movement_cost(stock_returns().filter(batch__isnull=True,
-                movement_date__range=(period.period_start, period.period_end))),
-            "inventory_losses": movement_cost(stock_losses().filter(
-                movement_date__range=(period.period_start, period.period_end))),
-            "administration_overhead": money(
-                SharedExpense.objects.filter(
-                    accounting_period=period,
-                    scope__in=[SharedExpenseScope.ADMIN_OVERHEAD, SharedExpenseScope.OTHER],
-                )
-                .exclude(
-                    recognition_type__in=[
-                        ExpenseRecognitionType.CAPITAL_EXPENDITURE,
-                        ExpenseRecognitionType.PREPAID_EXPENSE,
-                        ExpenseRecognitionType.SHARED_CONSUMABLE,
-                    ]
-                )
-                .aggregate(total=Sum("amount"))["total"]
-            ),
-            "administration_asset_depreciation": _percentage_amount(
-                asset_entries, "asset__administration_percentage"
-            ),
-        }
-        # New unified finance expenditures that are not projections of payroll or
-        # legacy shared-expense records and have no batch allocation are central admin.
-        admin_pools["administration_overhead"] += money(
-            Expenditure.objects.filter(
-                accounting_period=period,
-                status=ExpenditureStatus.POSTED,
-                accounting_nature=AccountingNature.INDIRECT_OPERATING_EXPENSE,
-                cost_allocations__isnull=True,
-                payroll_entry__isnull=True,
-                legacy_shared_expense__isnull=True,
-                beneficiary_type__in=[
-                    "admin",
-                    "administration",
-                    "general_admin",
-                    "whole_farm",
-                    "whole_farm_admin",
-                ],
-            ).aggregate(total=Sum("amount"))["total"]
-        )
-        revenue_pools = {
-            "selling_payroll": _payroll_percentage_amount(period, "selling_percentage"),
-            "selling_asset_depreciation": _percentage_amount(
-                asset_entries, "asset__selling_percentage"
-            ),
-            "finance_cost": money(
-                SharedExpense.objects.filter(
-                    accounting_period=period,
-                    scope=SharedExpenseScope.FINANCE_COST,
-                ).aggregate(total=Sum("amount"))["total"]
-            ),
-            "tax": money(
-                SharedExpense.objects.filter(
-                    accounting_period=period,
-                    scope=SharedExpenseScope.TAX,
-                ).aggregate(total=Sum("amount"))["total"]
-            ),
-        }
-
+        shares = ctx.central_shares()
         for batch in batches:
             if batch.pk not in bird_days:
                 continue
             admin_share = bird_days.get(batch.pk, ZERO) / bird_day_total if bird_day_total else ZERO
             revenue_share = revenue.get(batch.pk, ZERO) / revenue_total if revenue_total else admin_share
-            for key, pool in admin_pools.items():
-                result[batch.pk][key] += money(pool * admin_share)
-            for key, pool in revenue_pools.items():
-                result[batch.pk][key] += money(pool * revenue_share)
+            for key, allocations in shares.items():
+                if key in result[batch.pk]:
+                    result[batch.pk][key] += allocations.get(batch.pk, ZERO)
             result[batch.pk]["allocation_trace"].append(
                 {
                     "source_period": period.pk,
@@ -777,34 +460,29 @@ def _management_overhead_by_batch(batches: list[Batch]) -> dict[int, dict]:
                     "selling_numerator": revenue.get(batch.pk, ZERO) if revenue_total else bird_days.get(batch.pk, ZERO),
                     "selling_denominator": revenue_total if revenue_total else bird_day_total,
                     "selling_percentage": (revenue_share * Decimal("100")).quantize(Decimal("0.0001")),
-                    "calculation_version": "management-allocation-v2",
+                    "calculation_version": "management-allocation-v3",
                 }
             )
 
     return result
 
 
-def _attach_management_costs(rows: list[dict], batches: list[Batch]) -> list[dict]:
+def _attach_management_costs(rows: list[dict], batches: list[Batch], periods) -> list[dict]:
     unlocked_ids = {
         row["batch"] for row in rows if not row.get("management_snapshot_locked")
     }
     overhead = _management_overhead_by_batch(
-        [batch for batch in batches if batch.pk in unlocked_ids]
+        [batch for batch in batches if batch.pk in unlocked_ids], periods
     )
-    production_components = {
-        (item["batch_id"], item["source_type"]): money(item["total"])
-        for item in CostAllocation.objects.filter(
-            batch_id__in=[row["batch"] for row in rows],
-            source_type__in=[
-                AllocationSourceType.DEPRECIATION,
-                AllocationSourceType.PAYROLL,
-            ],
-        ).values("batch_id", "source_type").annotate(total=Sum("allocated_amount"))
-    } if rows else {}
     for row in rows:
+        production_assets = row.pop("_production_assets")
+        production_payroll = row.pop("_production_payroll")
+        if row["profitability_status"] == "final":
+            row["pending_allocation_cost"] = ZERO
         if row.get("management_snapshot_locked"):
             row.update(
                 {
+                    "break_even_remaining_price_all_costs": None,
                     "actual_result_basis": "final_actual",
                     "result_interpretation": "Final actual result for the completed batch.",
                     "forecast_revenue_at_completion": row["revenue"],
@@ -831,12 +509,6 @@ def _attach_management_costs(rows: list[dict], batches: list[Batch]) -> list[dic
             )
             continue
         attributed = overhead.get(row["batch"], {})
-        production_assets = production_components.get(
-            (row["batch"], AllocationSourceType.DEPRECIATION), ZERO
-        )
-        production_payroll = production_components.get(
-            (row["batch"], AllocationSourceType.PAYROLL), ZERO
-        )
         other_production_overhead = money(
             row["allocated_production_cost"]
             - production_assets
@@ -869,6 +541,11 @@ def _attach_management_costs(rows: list[dict], batches: list[Batch]) -> list[dic
             row["total_production_cost"] + total_selling + administration + finance_cost + tax
         )
         net_position = money(row["revenue"] - total_cost)
+        row["break_even_remaining_price_all_costs"] = (
+            (max(-net_position, ZERO) / row["remaining_live_birds"]).quantize(
+                Decimal("0.01"), rounding=ROUND_CEILING
+            ) if row["remaining_live_birds"] else None
+        )
         batch = next(batch for batch in batches if batch.pk == row["batch"])
         remaining_birds = row["remaining_live_birds"]
         missing_inputs = []
@@ -974,7 +651,7 @@ def _attach_management_costs(rows: list[dict], batches: list[Batch]) -> list[dic
                         "key": "production_overhead",
                         "label": "Allocated production overhead",
                         "amount": row["allocated_production_cost"],
-                        "basis": "Stored production allocations",
+                        "basis": "Posted batch shares and open-period estimates",
                         "components": [
                             {"label": "Production asset depreciation", "amount": production_assets},
                             {
@@ -993,7 +670,7 @@ def _attach_management_costs(rows: list[dict], batches: list[Batch]) -> list[dic
                         "amount": total_selling,
                         "basis": "Direct allocations plus period revenue share",
                         "components": [
-                            {"label": "Direct and stored selling allocations", "amount": row["selling_cost"]},
+                            {"label": "Direct and shared selling costs", "amount": row["selling_cost"]},
                             {"label": "Selling payroll (salary expenditure recognized once)", "amount": attributed.get("selling_payroll", ZERO)},
                             {"label": "Selling asset depreciation", "amount": attributed.get("selling_asset_depreciation", ZERO)},
                         ],
@@ -1031,48 +708,17 @@ def _attach_management_costs(rows: list[dict], batches: list[Batch]) -> list[dic
 
 
 @accounting_calendar
-def batch_profitability(batch: Batch) -> dict:
-    direct_cost = (
-        input_cost_total(batch)
-        + direct_labour_total(batch)
-        + direct_production_expense_total(batch)
-        + direct_consumable_usage_total(batch)
-    )
-    collected = cash_collected(batch)
-    row = _build_batch_profitability(
-        batch,
-        balance=calculate_bird_balance(batch),
-        revenue=sales_revenue(batch),
-        collected=collected,
-        outstanding=receivables(batch),
-        direct_cost=direct_cost,
-        allocated_cost=allocated_production_total(batch),
-        selling_cost=selling_cost_total(batch),
-    )
-    # Add new revenue utilization fields
+def batch_profitability(batch: Batch, *, include_pending=True) -> dict:
+    periods = cost_periods([batch])
+    rows = _portfolio_profitability_rows([batch], periods, include_pending=include_pending)
+    row = _attach_management_costs(rows, [batch], periods)[0]
     row["available_batch_cash"] = str(available_batch_cash(batch))
     row["cash_used_from_batch"] = str(cash_used_from_batch(batch))
-
-    snapshot = None
-    if batch.status == BatchStatus.CLOSED:
-        snapshot = BatchProfitabilitySnapshot.objects.filter(
-            batch=batch,
-            final=True,
-            accounting_period__isnull=False,
-        ).first()
-    row = _apply_final_snapshot(row, snapshot)
-    return _attach_management_costs([row], [batch])[0]
+    return row
 
 
-def _money_by_group(queryset, group_field: str, expression) -> dict[int, Decimal]:
-    return {
-        row[group_field]: money(row["total"])
-        for row in queryset.values(group_field).annotate(total=Sum(expression))
-    }
-
-
-def _portfolio_profitability_rows(batches: list[Batch]) -> list[dict]:
-    """Build per-batch rows with a fixed number of grouped database queries."""
+def _portfolio_profitability_rows(batches: list[Batch], periods, *, include_pending=True) -> list[dict]:
+    """Aggregate costs and sales for all selected batches using the same basis."""
 
     if not batches:
         return []
@@ -1145,125 +791,14 @@ def _portfolio_profitability_rows(batches: list[Batch]) -> list[dict]:
         .annotate(total=Sum("quantity_change"))
     }
 
-    input_expression = ExpressionWrapper(
-        F("quantity") * F("unit") * F("unit_cost"),
-        output_field=DecimalField(max_digits=14, decimal_places=2),
-    )
-    input_costs = _money_by_group(
-        InputCosts.objects.filter(batch_id__in=batch_ids, expenditure__isnull=True),
-        "batch_id",
-        input_expression,
-    )
-    authoritative_input_costs = _money_by_group(
-        CostAllocation.objects.filter(
-            batch_id__in=batch_ids,
-            source_type=AllocationSourceType.EXPENDITURE,
-            expenditure__status=ExpenditureStatus.POSTED,
-            expenditure__accounting_nature=AccountingNature.DIRECT_COST,
-        ),
-        "batch_id",
-        "allocated_amount",
-    )
-    direct_labour = _money_by_group(
-        AdHocLabourPayment.objects.filter(
-            batch_id__in=batch_ids,
-            cost_scope=CostScope.BATCH_DIRECT,
-        ),
-        "batch_id",
-        "payment_amount",
-    )
-    direct_expenses = _money_by_group(
-        SharedExpense.objects.filter(
-            directly_assigned_batch_id__in=batch_ids,
-            scope=SharedExpenseScope.SHARED_PRODUCTION,
-        ),
-        "directly_assigned_batch_id",
-        "amount",
-    )
-    returns_by_batch = stock_returns().filter(batch_id=OuterRef("batch_id")).order_by().values("batch_id").annotate(
-        total=Sum("total_cost")).values("total")
-    consumable_rows = ConsumableUsage.objects.filter(
-        batch_id__in=batch_ids,
-        usage_scope__in=[
-            ConsumableUsageScope.BATCH_DIRECT,
-            ConsumableUsageScope.SELLING_AND_DISTRIBUTION,
-        ],
-    ).values("batch_id").annotate(
-        direct_total=Coalesce(Sum(
-            "recognized_cost",
-            filter=Q(usage_scope=ConsumableUsageScope.BATCH_DIRECT),
-        ), ZERO, output_field=DecimalField(max_digits=20, decimal_places=2)) - Coalesce(
-            Subquery(returns_by_batch[:1]), ZERO, output_field=DecimalField(max_digits=20, decimal_places=2)),
-        selling_total=Sum(
-            "recognized_cost",
-            filter=Q(
-                usage_scope=ConsumableUsageScope.SELLING_AND_DISTRIBUTION
-            ),
-        ),
-    )
-    direct_consumables = {
-        row["batch_id"]: money(row["direct_total"])
-        for row in consumable_rows
-    }
-    direct_selling_consumables = {
-        row["batch_id"]: money(row["selling_total"])
-        for row in consumable_rows
-    }
-
-    production_allocation_scope = production_allocation_filter()
-    allocated_production = _money_by_group(
-        CostAllocation.objects.filter(batch_id__in=batch_ids).filter(
-            production_allocation_scope
-        ),
-        "batch_id",
-        "allocated_amount",
-    )
-
-    direct_selling_labour = _money_by_group(
-        AdHocLabourPayment.objects.filter(
-            batch_id__in=batch_ids,
-            cost_scope=CostScope.SELLING_AND_DISTRIBUTION,
-        ),
-        "batch_id",
-        "payment_amount",
-    )
-    direct_selling_expenses = _money_by_group(
-        SharedExpense.objects.filter(
-            directly_assigned_batch_id__in=batch_ids,
-            scope=SharedExpenseScope.SELLING_EXPENSE,
-        ),
-        "directly_assigned_batch_id",
-        "amount",
-    )
-    shared_selling_scope = Q(
-        source_type=AllocationSourceType.AD_HOC_LABOUR,
-        ad_hoc_labour_payment__cost_scope=CostScope.SELLING_AND_DISTRIBUTION,
-        ad_hoc_labour_payment__batch__isnull=True,
-    ) | Q(
-        source_type=AllocationSourceType.SHARED_EXPENSE,
-        shared_expense__scope=SharedExpenseScope.SELLING_EXPENSE,
-        shared_expense__directly_assigned_batch__isnull=True,
-    ) | Q(
-        source_type=AllocationSourceType.CONSUMABLE_USAGE,
-        consumable_usage__usage_scope=(
-            ConsumableUsageScope.SELLING_AND_DISTRIBUTION
-        ),
-        consumable_usage__batch__isnull=True,
-    )
-    allocated_selling = _money_by_group(
-        CostAllocation.objects.filter(batch_id__in=batch_ids).filter(
-            shared_selling_scope
-        ),
-        "batch_id",
-        "allocated_amount",
-    )
-    sale_specific_selling = _money_by_group(
-        SaleSellingCost.objects.filter(
-            sale__batch_id__in=batch_ids,
-        ).exclude(sale__payment_status=PaymentStatus.CANCELLED),
-        "sale__batch_id",
-        "amount",
-    )
+    costs = defaultdict(lambda: defaultdict(lambda: ZERO))
+    for line in batch_cost_lines(batch_ids, periods, include_pending=include_pending):
+        totals = costs[line.batch_id]
+        totals[line.kind] += line.amount
+        if line.kind == "allocated":
+            totals[line.source] += line.amount
+        if line.provisional:
+            totals["pending"] += line.amount
 
     rows = []
     for batch in batches:
@@ -1280,20 +815,7 @@ def _portfolio_profitability_rows(batches: list[Batch]) -> list[dict]:
             mortality=mortality,
             remaining_live_birds=adjusted_population - birds_sold - mortality,
         )
-        direct_cost = (
-            input_costs.get(batch.pk, ZERO)
-            + authoritative_input_costs.get(batch.pk, ZERO)
-            + direct_labour.get(batch.pk, ZERO)
-            + direct_expenses.get(batch.pk, ZERO)
-            + direct_consumables.get(batch.pk, ZERO)
-        )
-        selling_cost = (
-            direct_selling_labour.get(batch.pk, ZERO)
-            + direct_selling_expenses.get(batch.pk, ZERO)
-            + direct_selling_consumables.get(batch.pk, ZERO)
-            + allocated_selling.get(batch.pk, ZERO)
-            + sale_specific_selling.get(batch.pk, ZERO)
-        )
+        totals = costs[batch.pk]
         rows.append(
             _apply_final_snapshot(
                 _build_batch_profitability(
@@ -1302,9 +824,9 @@ def _portfolio_profitability_rows(batches: list[Batch]) -> list[dict]:
                     revenue=batch_sales.get("revenue", ZERO),
                     collected=batch_sales.get("collected", ZERO),
                     outstanding=batch_sales.get("outstanding", ZERO),
-                    direct_cost=money(direct_cost),
-                    allocated_cost=allocated_production.get(batch.pk, ZERO),
-                    selling_cost=money(selling_cost),
+                    direct_cost=money(totals["direct"]),
+                    allocated_cost=money(totals["allocated"]),
+                    selling_cost=money(totals["selling"]),
                 ),
                 (
                     final_snapshots.get(batch.pk)
@@ -1314,6 +836,11 @@ def _portfolio_profitability_rows(batches: list[Batch]) -> list[dict]:
             )
         )
 
+        rows[-1].update(
+            _production_assets=money(totals[AllocationSourceType.DEPRECIATION]),
+            _production_payroll=money(totals[AllocationSourceType.PAYROLL]),
+            pending_allocation_cost=money(totals["pending"]),
+        )
     return rows
 
 
@@ -1334,7 +861,7 @@ def batch_survivor_cost_basis(batches: list[Batch]) -> dict[int, dict]:
             "basis": row.get("calculation_basis", row["profitability_status"]),
             "is_final": row["profitability_status"] == "final",
         }
-        for row in _portfolio_profitability_rows(batches)
+        for row in _portfolio_profitability_rows(batches, cost_periods(batches))
     }
 
 
@@ -1342,15 +869,16 @@ def batch_survivor_cost_basis(batches: list[Batch]) -> dict[int, dict]:
 def batch_portfolio_report(batches: Iterable[Batch]) -> dict:
     """Aggregate lifecycle management profitability for selected poultry batches.
 
-    Monetary amounts are summed from each batch's existing direct costs and stored
-    allocations. Ratios are then recalculated from the portfolio totals so that a
+    Monetary amounts include direct costs, saved allocations and open-period
+    estimates. Ratios are then recalculated from the portfolio totals so that a
     small flock does not carry the same weight as a large flock.
     """
 
     batch_list = list(batches)
+    periods = cost_periods(batch_list)
     rows = _attach_management_costs(
-        _portfolio_profitability_rows(batch_list),
-        batch_list,
+        _portfolio_profitability_rows(batch_list, periods),
+        batch_list, periods,
     )
     included_rows = [row for row in rows if row["included_in_portfolio_summary"]]
 
@@ -1415,8 +943,8 @@ def batch_portfolio_report(batches: Iterable[Batch]) -> dict:
             code="lifecycle_management_cost_basis",
             severity="info",
             message=(
-                "Lifecycle management-cost view: active batches remain provisional; "
-                "closed batches become final when their accounting period is closed."
+                "Active batches show costs and sales to date. Closed batches become "
+                "final when their accounting period is closed."
             ),
         ),
         finance_warning(
@@ -1431,8 +959,8 @@ def batch_portfolio_report(batches: Iterable[Batch]) -> dict:
             code="management_allocation_not_ledger_posting",
             severity="info",
             message=(
-                "Management overhead attribution is a reporting view; it does not create "
-                "or change accounting ledger allocation records."
+                "Management reports estimate missing open-period shares. Recalculation "
+                "saves the allocations and replaces the estimates."
             ),
         ),
         finance_warning(
@@ -1447,9 +975,9 @@ def batch_portfolio_report(batches: Iterable[Batch]) -> dict:
             code="input_cost_recognition_basis",
             severity="info",
             message=(
-                "Poultry InputCosts are recognized as batch costs when entered; unused "
-                "feed or medicine is deferred only when purchased and issued through "
-                "finance consumable lots."
+                "Linked purchases use posted batch shares. Historical unlinked inputs "
+                "use quantity times units times unit cost. Stock purchases enter costs "
+                "when issued, net of returns."
             ),
         ),
         finance_warning(
@@ -1529,6 +1057,12 @@ def batch_portfolio_report(batches: Iterable[Batch]) -> dict:
             "allocated_finance_cost": finance_cost,
             "allocated_tax": tax,
             "total_attributed_cost": total_attributed_cost,
+            "pending_allocation_cost": total("pending_allocation_cost"),
+            "break_even_remaining_price_all_costs": (
+                (max(-management_net_position, ZERO) / remaining_birds).quantize(
+                    Decimal("0.01"), rounding=ROUND_CEILING
+                ) if remaining_birds else None
+            ),
             "management_net_position": management_net_position,
             "management_net_margin_percent": percent(management_net_position, revenue),
             "forecast_revenue_at_completion": forecast_revenue,
@@ -1621,12 +1155,13 @@ def create_final_snapshot(
     accounting_period: AccountingPeriod,
     generated_by=None,
 ) -> BatchProfitabilitySnapshot:
-    data = batch_profitability(batch)
+    data = batch_profitability(batch, include_pending=False)
     snapshot, _ = BatchProfitabilitySnapshot.objects.get_or_create(
         batch=batch,
         final=True,
         defaults={
             "accounting_period": accounting_period,
+            "calculation_version": "profitability-v2",
             "status": data["status"],
             "revenue": data["revenue"],
             "cash_collected": data["cash_collected"],

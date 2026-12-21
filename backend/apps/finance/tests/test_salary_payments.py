@@ -13,11 +13,13 @@ from apps.finance.models import (
     PayrollPayment, PayrollPaymentStatus,
     PayrollPaymentKind,
 )
+from apps.finance.services.reporting import monthly_profitability_report
 from apps.finance.services.payroll import generate_payroll_for_period
 from apps.finance.services.expenditures import record_expenditure_payment
 from apps.finance.services.profitability import (
     available_funding_source_cash,
     batch_profitability,
+    batch_portfolio_report,
 )
 from apps.finance.services.salary_payments import (
     record_salary_payment, reverse_salary_payment, set_salary_cost_allocations,
@@ -121,6 +123,20 @@ class SalaryPaymentLedgerTests(TestCase):
         self.assertEqual(self.entry.outstanding_salary, Decimal("200.00"))
         self.assertEqual(self.entry.payment_status, FinancePaymentStatus.PARTIAL)
         self.assertEqual(available_funding_source_cash(self.source), Decimal("430.00"))
+
+    def test_manual_salary_costs_reconcile_without_rounding_percentages(self):
+        set_salary_cost_allocations(payroll_entry_id=self.entry.pk, user=self.manager, rows=[
+            {"beneficiary_type": "batch", "batch": self.batch_a.pk, "amount": "199.99"},
+            {"beneficiary_type": "administration", "amount": "100.01"},
+        ])
+        result = batch_portfolio_report([self.batch_a, self.batch_b])["summary"]
+        self.assertEqual(result["pending_allocation_cost"], Decimal("0.00"))
+        self.assertEqual(result["allocated_administration_cost"], Decimal("100.01"))
+        self.assertEqual(result["total_attributed_cost"], Decimal("300.00"))
+        self.assertEqual(batch_profitability(self.batch_b)["total_production_cost"], Decimal("0.00"))
+        monthly = monthly_profitability_report(self.period)
+        self.assertEqual(monthly["operating_costs"]["administration_payroll"], Decimal("100.01"))
+        self.assertEqual(monthly["production"]["allocated_production_payroll"], Decimal("199.99"))
 
     def test_salary_cost_split_is_independent_of_funding(self):
         set_salary_cost_allocations(

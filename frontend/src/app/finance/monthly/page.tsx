@@ -75,8 +75,8 @@ export default async function FinanceMonthlyPage({ searchParams }: PageProps) {
               value={formatCurrency(report.operating_costs.operating_profit)}
             />
             <MetricCard
-              label="Net before tax"
-              value={formatCurrency(report.other_costs.net_profit_before_tax)}
+              label="Net after recorded tax"
+              value={formatCurrency(report.other_costs.net_profit_after_recorded_tax)}
             />
           </div>
           <Panel title="Business Insights">
@@ -166,16 +166,27 @@ export default async function FinanceMonthlyPage({ searchParams }: PageProps) {
             </div>
           </Panel>
           <div className="grid gap-6 lg:grid-cols-2">
-            <Panel title="Production">
+            <Panel title="Production and cost of sales">
               <ReportRows
                 rows={[
-                  ["Direct batch costs", formatCurrency(report.production.direct_batch_costs)],
-                  ["Allocated payroll", formatCurrency(report.production.allocated_production_payroll)],
-                  ["Shared overhead", formatCurrency(report.production.shared_production_overhead)],
-                  ["Active WIP", formatCurrency(report.production.active_batch_work_in_progress)],
+                  ["Direct batch costs and labour", formatCurrency(report.production.direct_batch_costs)],
+                  ["Direct consumables after returns", formatCurrency(report.production.direct_consumable_usage)],
+                  ["Production payroll", formatCurrency(report.production.allocated_production_payroll)],
+                  ["Shared labour", formatCurrency(report.production.temporary_production_labour)],
+                  ["Shared overhead and indirect inputs", formatCurrency(report.production.shared_production_overhead)],
+                  ["Shared consumables", formatCurrency(report.production.shared_consumable_allocations)],
+                  ["Production depreciation", formatCurrency(report.production.production_depreciation)],
+                  ["Production costs this period", report.production.total_production_costs == null ? "Unavailable" : formatCurrency(report.production.total_production_costs)],
+                  ["Opening work in progress", report.production.opening_work_in_progress == null ? "Unavailable" : formatCurrency(report.production.opening_work_in_progress)],
+                  ["Closing work in progress", formatCurrency(report.production.active_batch_work_in_progress)],
+                  ["Cost of sales", formatCurrency(report.production.cost_of_goods_sold)],
                   ["Gross margin", formatPercent(report.production.gross_margin_percent)],
                 ]}
               />
+              <p className="mt-4 text-xs leading-5 text-[var(--navy-muted)]">
+                Cost of sales equals opening work in progress plus production costs this period
+                less the cost carried forward for birds still on the farm.
+              </p>
             </Panel>
             <Panel title="Cash And Receivables">
               <ReportRows
@@ -209,7 +220,7 @@ export default async function FinanceMonthlyPage({ searchParams }: PageProps) {
                 ["Identified cohort overpayment", formatCurrency(report.collections.collection_overpayment)],
               ]} />
             </Panel>
-            <Panel title="Operating Cost Breakdown">
+            <Panel title="Operating costs and net profit">
               <ReportRows
                 rows={[
                   [
@@ -235,11 +246,19 @@ export default async function FinanceMonthlyPage({ searchParams }: PageProps) {
                     ),
                   ],
                   [
-                    "Selling and distribution",
+                    "Selling and distribution, including sale costs",
                     formatCurrency(
                       report.operating_costs.selling_distribution_costs
                     ),
                   ],
+                  ["Inventory losses", formatCurrency(report.operating_costs.inventory_losses)],
+                  ["Production costs without an eligible batch", report.operating_costs.unassigned_production_costs == null ? "Unavailable" : formatCurrency(report.operating_costs.unassigned_production_costs)],
+                  ["Administration depreciation", formatCurrency(report.operating_costs.administration_depreciation)],
+                  ["Idle capacity depreciation", formatCurrency(report.operating_costs.idle_capacity_depreciation)],
+                  ["Finance costs", formatCurrency(report.other_costs.finance_costs)],
+                  ["Net before tax", formatCurrency(report.other_costs.net_profit_before_tax)],
+                  ["Recorded tax", formatCurrency(report.other_costs.tax_expenses)],
+                  ["Net after recorded tax", formatCurrency(report.other_costs.net_profit_after_recorded_tax)],
                 ]}
               />
             </Panel>

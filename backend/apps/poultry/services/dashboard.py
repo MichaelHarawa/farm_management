@@ -9,11 +9,10 @@ from django.utils.dateparse import parse_date
 
 from apps.finance.models import (
     AllocationSourceType,
-    CostAllocation,
-    ExpenditureStatus,
     SalePayment,
     SalePaymentStatus,
 )
+from apps.finance.services.recognized_costs import batch_cost_lines, cost_periods
 from apps.poultry.models import (
     Batch,
     BatchWeightSample,
@@ -21,12 +20,10 @@ from apps.poultry.models import (
     FeedUsage,
     FeedType,
     FlockAdjustmentStatus,
-    InputCosts,
     Mortality,
     PaymentStatus,
     ProductType,
     Sales,
-    SaleSellingCost,
 )
 from apps.poultry.services.feed_metrics import bird_days_between, live_birds_at
 from apps.poultry.services.growth import (
@@ -118,10 +115,14 @@ def _cost_category(label: str, source_type: str = "") -> str:
         return "allocated_labour"
     if source_type == AllocationSourceType.DEPRECIATION:
         return "assets_and_depreciation"
-    if "chick" in normalized or "bird" in normalized:
-        return "chicks"
     if "feed" in normalized:
         return "feed"
+    if "chick" in normalized or "bird" in normalized:
+        return "chicks"
+    if "utilit" in normalized:
+        return "utilities"
+    if "biosecurity" in normalized:
+        return "biosecurity"
     if any(word in normalized for word in ("drug", "vacc", "medicine", "medication")):
         return "medication"
     if any(word in normalized for word in ("transport", "delivery", "fuel")):
@@ -129,65 +130,36 @@ def _cost_category(label: str, source_type: str = "") -> str:
     return "other"
 
 
-def _period_costs(batch_ids: list[int], start: date, end: date):
+def _period_costs(batches: list[Batch], start: date, end: date):
     per_batch = defaultdict(lambda: ZERO)
     per_category = defaultdict(lambda: ZERO)
     per_bucket = defaultdict(lambda: ZERO)
     mode = _bucket_mode(start, end)
 
-    allocations = CostAllocation.objects.filter(batch_id__in=batch_ids).select_related(
-        "expenditure__category", "accounting_period"
-    )
-    for row in allocations:
-        if row.source_type == AllocationSourceType.EXPENDITURE:
-            if not row.expenditure_id or row.expenditure.status != ExpenditureStatus.POSTED:
-                continue
-            recognized_on = row.expenditure.expenditure_date
-            label = (
-                row.expenditure.category.name
-                if row.expenditure.category_id
-                else row.expenditure.description
-            )
-        else:
-            if not row.accounting_period_id:
-                continue
-            recognized_on = row.accounting_period.period_end
-            label = row.get_source_type_display()
-        if not start <= recognized_on <= end:
+    batch_ids = [batch.pk for batch in batches]
+    periods = cost_periods(batches, start=start, end=end)
+    for line in batch_cost_lines(batch_ids, periods, start=start, end=end):
+        category = "selling_and_distribution" if line.kind == "selling" else _cost_category(line.label, line.source)
+        per_batch[line.batch_id] += line.amount
+        per_category[category] += line.amount
+        per_bucket[_bucket_date(line.day, mode)] += line.amount
+
+    # Show each period's shared charges once, at the open or closed cutoff.
+    for ctx in periods:
+        if not start <= ctx.day <= end:
             continue
-        amount = _money(row.allocated_amount)
-        per_batch[row.batch_id] += amount
-        per_category[_cost_category(label, row.source_type)] += amount
-        per_bucket[_bucket_date(recognized_on, mode)] += amount
-
-    # A linked expenditure is represented by CostAllocation. Only legacy,
-    # unlinked input costs are added here, preventing duplicate recognition.
-    legacy_inputs = InputCosts.objects.filter(
-        batch_id__in=batch_ids,
-        expenditure__isnull=True,
-        purchase_date__date__gte=start,
-        purchase_date__date__lte=end,
-    )
-    for row in legacy_inputs:
-        amount = _money(row.direct_input_total)
-        recognized_on = row.purchase_date.date()
-        per_batch[row.batch_id] += amount
-        per_category[_cost_category(f"{row.category} {row.item}")] += amount
-        per_bucket[_bucket_date(recognized_on, mode)] += amount
-
-    # Sale costs are recognized once with the sale, regardless of settlement.
-    # Their cash payments are not a second batch expense.
-    selling_costs = SaleSellingCost.objects.filter(
-        sale__batch_id__in=batch_ids,
-        sale__sale_date__date__gte=start,
-        sale__sale_date__date__lte=end,
-    ).exclude(sale__payment_status=PaymentStatus.CANCELLED).select_related("sale")
-    for row in selling_costs:
-        amount = _money(row.amount)
-        recognized_on = timezone.localdate(row.sale.sale_date)
-        per_batch[row.sale.batch_id] += amount
-        per_category["selling_and_distribution"] += amount
-        per_bucket[_bucket_date(recognized_on, mode)] += amount
+        for source, shares in ctx.central_shares().items():
+            if source.startswith("selling_"):
+                category = "selling_and_distribution"
+            elif source.startswith("administration_"):
+                category = "administration"
+            else:
+                category = source
+            for key in batch_ids:
+                if key in shares:
+                    per_batch[key] += shares[key]
+                    per_category[category] += shares[key]
+                    per_bucket[_bucket_date(ctx.day, mode)] += shares[key]
 
     return per_batch, per_category, per_bucket
 
@@ -261,10 +233,10 @@ def poultry_dashboard(filters=None) -> dict:
             status=SalePaymentStatus.POSTED,
             payment_date__date__gte=start,
             payment_date__date__lte=end,
-        ).select_related("sale")
+        ).exclude(sale__payment_status=PaymentStatus.CANCELLED).select_related("sale")
     )
 
-    costs_by_batch, cost_breakdown, costs_by_bucket = _period_costs(batch_ids, start, end)
+    costs_by_batch, cost_breakdown, costs_by_bucket = _period_costs(selected_batches, start, end)
 
     sales_by_batch = defaultdict(lambda: ZERO)
     collections_by_batch = defaultdict(lambda: ZERO)

@@ -309,6 +309,8 @@ export type BatchProfitabilityReport = {
   allocated_finance_cost: DecimalString;
   allocated_tax: DecimalString;
   total_attributed_cost: DecimalString;
+  pending_allocation_cost: DecimalString;
+  break_even_remaining_price_all_costs: DecimalString | null;
   management_net_position: DecimalString;
   management_net_margin_percent: DecimalString | null;
   management_cost_breakdown: BatchManagementCostLine[];
@@ -390,6 +392,8 @@ export type BatchPortfolioSummary = {
   allocated_finance_cost: DecimalString;
   allocated_tax: DecimalString;
   total_attributed_cost: DecimalString;
+  pending_allocation_cost: DecimalString;
+  break_even_remaining_price_all_costs: DecimalString | null;
   management_net_position: DecimalString;
   management_net_margin_percent: DecimalString | null;
   management_cost_breakdown: BatchManagementCostLine[];
