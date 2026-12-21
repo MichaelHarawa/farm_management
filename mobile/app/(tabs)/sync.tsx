@@ -26,10 +26,10 @@ export default function Sync(){
   return()=>{active=false;};},[store,revision]);
  return <Screen title="Sync & local work">
   <Card title="When to sync">
-    <Body>{mode === 'automatic' ? 'Automatic is on. Poultry records sync on opening, returning to the app and reconnecting.' :
+    <Body>{!enabled ? 'Operational sync is unavailable in this build.' : mode === 'automatic' ? 'Automatic is on. Poultry records sync on opening, returning to the app and reconnecting.' :
       mode === 'manual' ? 'Manual is on. Saved records stay here until you tap Sync now.' : 'Checking the sync setting for this account…'}</Body>
     <Button title="Manual" selected={mode==='manual'} disabled={!mode||savingMode||mode==='manual'} onPress={()=>{void chooseMode('manual');}}/>
-    <Button title="Automatic" selected={mode==='automatic'} disabled={!mode||savingMode||busy||mode==='automatic'} onPress={()=>Alert.alert(
+    <Button title="Automatic" selected={mode==='automatic'} disabled={!enabled||!mode||savingMode||busy||mode==='automatic'} onPress={()=>Alert.alert(
       'Turn on automatic sync?', 'Eligible poultry records can sync immediately and on reconnect. Financial submissions and approvals still need confirmation.',
       [{text:'Keep manual',style:'cancel'},{text:'Turn on',onPress:()=>{void chooseMode('automatic');}}])}/>
     <Body>{savingMode?'Saving your choice…':queued===null?'Checking queue…':`${queued} records awaiting confirmation or review`}</Body>
@@ -44,7 +44,7 @@ export default function Sync(){
     <Body>Explicitly removed batches (up to 100 listed): {downloadState?downloadState.excluded.map(b=>b.batch_uuid).join(', ')||'None listed':'Checking this user’s local store…'}. Automatic current-pack sync does not restore these.</Body>
     <Field label="Batch UUID for complete offline download" value={batchDownload} onChangeText={setBatchDownload} maxLength={36} autoCapitalize="none" editable={!busy}/>
     <Body>Downloading a batch does not send queued work.</Body>
-    <Button title="Download this batch’s complete pack" disabled={busy||!enabled||!uuid.safeParse(batchDownload).success} onPress={()=>{void downloadBatch(batchDownload);}}/>
+    <Button title="Download this batch’s complete pack" disabled={busy||!enabled||!mode||savingMode||!uuid.safeParse(batchDownload).success} onPress={()=>{void downloadBatch(batchDownload);}}/>
   </Card>}
   <Card title="Retained operations"><Body>{queued===null?'Count unavailable':`${queued} retained records needing confirmation or review`}</Body><Body>Confirmed receipts are not pending cash or flock effects. Each operation has its own outcome.</Body></Card>
   <ErrorMessage message={error??view?.error??authError??null}/>

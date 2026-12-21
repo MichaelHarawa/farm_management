@@ -11,6 +11,7 @@ export interface EngineOptions {
   api: SyncApi; store: SyncStore; authorize(): Promise<Capabilities>; owner: string;
   uploadsEnabled: boolean; now?: () => number; random?: () => number;
   defaultPacks?: string[];
+  progress?(value: Pick<SyncOutcome,'requests'|'pages'|'commands'>): void;
   maxPages?: number; maxCommands?: number; maxRunMs?: number;
 }
 export interface SyncOutcome { status: 'complete'|'paused'|'busy'; requests: number; pages: number; commands: number }
@@ -28,8 +29,17 @@ export class SyncEngine {
   private trigger: Trigger | null = null;
   private flight: Promise<SyncOutcome> | null = null;
   private canceled = false;
+  private generation = 0;
   constructor(private options: EngineOptions) {}
-  cancel() { this.canceled = true; }
+  cancel() { this.generation++; this.canceled = true; }
+
+  // A delayed connectivity answer from a retired foreground must never
+  // restart work after lock, account switch or a change of preference.
+  async runForeground(trigger: Trigger, canStart: () => Promise<boolean>, packs?: string[]) {
+    const generation = this.generation;
+    if (!await canStart() || generation !== this.generation) return null;
+    return this.run(packs,trigger);
+  }
   run(packs = this.options.defaultPacks ?? ['operational-current-v1'], trigger: Trigger = 'manual'): Promise<SyncOutcome> {
     if (this.flight) {
       if (this.trigger === trigger && trigger !== 'download') return this.flight;
@@ -55,6 +65,7 @@ export class SyncEngine {
     };
     const call = async (path: string, body?: unknown) => {
       await active(); requests++;
+      this.options.progress?.({requests,pages,commands});
       const value = await api.request(path,body);
       await active(); return value;
     };

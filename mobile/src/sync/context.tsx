@@ -19,13 +19,24 @@ interface SyncContextValue { store:SyncStore|null; revision:number; busy:boolean
   enabled:boolean; notify():void; syncNow():Promise<void>; downloadBatch(id:string):Promise<void>; reviewQuarantined(id:string):Promise<void> }
 const Context=createContext<SyncContextValue|null>(null);
 export function useSync(){const value=useContext(Context);if(!value)throw new Error('Sync provider required');return value;}
+async function foregroundConnected() {
+  const network = await Network.getNetworkStateAsync();
+  return AppState.currentState === 'active' && canAttemptBackendSync(network);
+}
+
 export function SyncProvider({children}:{children:React.ReactNode}){
   const {session,authorizeSync}=useSession();
   const store=useMemo(()=>session?new SyncStore(session.repository,sha256):null,[session]);
   const [revision,setRevision]=useState(0);
   const [result,setResult]=useState<{engine:SyncEngine|null;busy:boolean;message:string|null;error:string|null}|null>(null);
-  const engine=useMemo(()=>store&&session?new SyncEngine({store,api:session.client,authorize:authorizeSync,owner:Crypto.randomUUID(),uploadsEnabled:nativeSyncPilotEnabled,
-    defaultPacks:session.capabilities.projection_version===2?['operational-current-v2']:['operational-current-v1']}):null,[store,session,authorizeSync]);
+  const engine=useMemo(()=>{
+    if (!store || !session) return null;
+    const coordinator: SyncEngine = new SyncEngine({store,api:session.client,authorize:authorizeSync,owner:Crypto.randomUUID(),uploadsEnabled:nativeSyncPilotEnabled,
+    progress:({requests,pages,commands})=>setResult(current=>current?.engine===coordinator && current.busy ?
+      {...current,message:`Request ${requests} · ${pages} pages applied · ${commands} records checked`} : current),
+    defaultPacks:session.capabilities.projection_version===2?['operational-current-v2']:['operational-current-v1']});
+    return coordinator;
+  },[store,session,authorizeSync]);
   const [choice, setChoice] = useState<{store: SyncStore; mode: SyncMode; saving: boolean} | null>(null);
   const mode = choice && choice.store === store ? choice.mode : null;
   const savingMode = choice?.store === store && choice.saving;
@@ -57,11 +68,10 @@ export function SyncProvider({children}:{children:React.ReactNode}){
     try {
       if (automatic && mode !== 'automatic') return;
       setResult({engine,busy:true,message:null,error:null});
-      const network=await Network.getNetworkStateAsync();
-      if (AppState.currentState !== 'active' || !canAttemptBackendSync(network)) {
+      const outcome=await engine.runForeground(automatic ? 'automatic' : 'manual',foregroundConnected);
+      if (!outcome) {
         setResult(s=>s?.engine===engine?{engine,busy:false,message:'Sync paused. Work remains here. Tap Sync now when online.',error:null}:s);return;
       }
-      const outcome=await engine.run(undefined, automatic ? 'automatic' : 'manual');
       setResult(s=>s?.engine===engine?{engine,busy:false,error:null,message:outcome.status==='complete'?'Server sync run completed. Check each retained record for acceptance or review.':outcome.status==='busy'?'Another worker owns the sync lease.':'Sync paused at its request budget or retry delay; downloaded work is retained.'}:s);
     }catch(e){setResult(s=>s?.engine===engine?{engine,busy:false,message:null,error:syncErrorMessage(e,'sync',localAcceptance)}:s);}
     finally{setRevision(v=>v+1);}
@@ -71,7 +81,11 @@ export function SyncProvider({children}:{children:React.ReactNode}){
     setResult({engine,busy:true,message:null,error:null});
     try {
       const pack=`${session.capabilities.projection_version===2?'batch-v2:':'batch:'}${id}`;
-      const outcome=await engine.run([pack], 'download');
+      const outcome=await engine.runForeground('download',foregroundConnected,[pack]);
+      if (!outcome) {
+        setResult(s=>s?.engine===engine?{engine,busy:false,message:'Download paused. Tap Download again when connected.',error:null}:s);
+        return;
+      }
       const downloaded=(await store?.coverage())?.packs.includes(pack)&&!(await store?.excludedBatches())?.some(b=>b.batch_uuid===id);
       setResult({engine,busy:false,message:outcome.status==='complete'&&downloaded?'Batch pack downloaded and verified.':'Batch pack not yet complete. Retry this download after the current run; last good data and pending work retained.',error:null});
     } catch(e) {setResult({engine,busy:false,message:null,error:syncErrorMessage(e,'batch_download',localAcceptance)});}

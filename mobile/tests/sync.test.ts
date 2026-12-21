@@ -592,3 +592,28 @@ test('download cannot push or share an upload, changing to manual stops automati
   assert.equal(calls,2);assert.equal((await store.queue())[0]?.status,'queued');
  }finally{await repo.db.close();}
 });
+
+test('offline taps and late connection checks cannot defer a sync or outlive the foreground',async()=>{
+ const {repo,store}=await setup();
+ try{
+  const s=await snapshot(store);await store.stageSnapshotPage(s.page,'snapshot_cursor',at);
+  await repo.saveDraftAndEnqueue(command,hash);
+  const progress:number[]=[];
+  let authorizations=0;
+  const engine=new SyncEngine({store,owner:'foreground',uploadsEnabled:true,now:()=>Date.parse(at),
+   authorize:async()=>{authorizations++;return caps;},progress:value=>progress.push(value.requests),
+   api:{async request(path){assert.match(path,/changes/);return '<html>Sign in to the network</html>';}}});
+  assert.equal(await engine.runForeground('manual',async()=>false),null);
+  for(const trigger of ['manual','automatic','download'] as const){
+   const pending=engine.runForeground(trigger,async()=>true);
+   engine.cancel();
+   assert.equal(await pending,null);
+  }
+  assert.equal((await engine.runForeground('automatic',async()=>true))?.requests,0);
+  assert.equal(authorizations,0);
+  await assert.rejects(engine.runForeground('manual',async()=>true));
+  assert.equal(authorizations,1);assert.deepEqual(progress,[1]);
+  assert.equal((await store.queue())[0]?.status,'queued');
+  assert.equal(await store.lastSuccess(),null);
+ }finally{await repo.db.close();}
+});
