@@ -1,4 +1,7 @@
 /** Native-only adapter. Separate financial files/keys; no operational migration or upload. */
+import { phase6Boundary } from '../build-mode.native';
+import { rollbackClock } from '../test/rollback-clock';
+import { boundaryA, boundaryB } from '../test/backend-policy';
 import * as SQLite from 'expo-sqlite';
 import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
@@ -47,13 +50,22 @@ export async function denyNativeFinancialAccess(settings: AppSettings, identity:
   await pointerWork(namespace.access, () => SecureStore.setItemAsync(namespace.access, '{"version":1,"status":"denied"}', secure));
 }
 
+const diagnosticClocks = new WeakMap<FinancialCompartment, ReturnType<typeof rollbackClock>>();
+export async function probeFinancialRollback(compartment: FinancialCompartment) {
+  const clock = diagnosticClocks.get(compartment);
+  if (!phase6Boundary || !clock || !compartment.isOpen || compartment.isBusy) throw new Error('test_backend_unavailable');
+  await clock.probe(() => compartment.page());
+}
+
 /** Creation is lazy: no key/database/prompt/request until an explicit finance action. */
 export function createNativeFinancialCompartment(settings: AppSettings, identity: StoreIdentity, streamEpoch: string,
   auth: AuthClient, isCurrent: () => boolean): FinancialCompartment {
   const boundSettings = Object.freeze({ ...settings }), boundIdentity = Object.freeze({ ...identity });
   const namespace = financialNamespace(boundSettings, boundIdentity, sha256);
-  return new FinancialCompartment({ ...boundIdentity, streamEpoch }, {
-    now: Date.now, isCurrent,
+  const diagnostic = phase6Boundary && settings.environment === 'development' &&
+    [boundaryA, boundaryB].includes(settings.apiBaseUrl) ? rollbackClock() : null;
+  const compartment = new FinancialCompartment({ ...boundIdentity, streamEpoch }, {
+    now: diagnostic?.now ?? Date.now, isCurrent,
     access: {
       async read() {
         const descriptor = await namespace;
@@ -75,4 +87,6 @@ export function createNativeFinancialCompartment(settings: AppSettings, identity
     },
     reader: () => new FinancialStorageGrantReader(auth, { ...boundIdentity, streamEpoch }, Crypto.randomUUID),
   });
+  if (diagnostic) diagnosticClocks.set(compartment, diagnostic);
+  return compartment;
 }

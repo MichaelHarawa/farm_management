@@ -1,12 +1,12 @@
 /** Phase6-only synthetic descriptor; actual capture/page authorization stays in SessionProvider. */
 import * as Crypto from 'expo-crypto';
 import { File, Paths } from 'expo-file-system';
-import { phase6Evidence } from '../build-mode.native';
+import { phase6Boundary, phase6Evidence } from '../build-mode.native';
 import { sha256 } from '../db/native';
 import { financialNamespace } from '../finance/key-database';
 import type { FinancialEvidence } from '../finance/evidence-store';
 import { byteLength } from '../sync/protocol';
-import { requireGrantedFinancialFixtureScope, type GrantedFinancialFixturePorts,
+import { retainedApi, requireGrantedFinancialFixtureScope, type GrantedFinancialFixturePorts,
   type GrantedFinancialFixtureScope } from './granted-financial-fixture';
 
 const MAX_DESCRIPTOR_BYTES = 16 * 1024;
@@ -16,8 +16,10 @@ export async function nativeGrantedFinancialFixturePorts(scope: GrantedFinancial
   page(): Promise<{ evidence: FinancialEvidence[]; next: string | null }>;
 }): Promise<GrantedFinancialFixturePorts> {
   // A caller cannot opt another native package into this test via a JS boolean.
-  if (!phase6Evidence) throw new Error('granted_financial_fixture_unavailable');
   const bound = requireGrantedFinancialFixtureScope(scope);
+  if (!(bound.apiBaseUrl === retainedApi ? phase6Evidence : phase6Boundary)) {
+    throw new Error('granted_financial_fixture_unavailable');
+  }
   function current() {
     if (!access.current()) throw new Error('session_locked');
   }

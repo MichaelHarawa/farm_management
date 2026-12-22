@@ -1,18 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { Redirect } from 'expo-router';
 import { useSession } from '../src/auth/session';
-import { phase6Evidence } from '../src/build-mode.native';
+import { phase6Evidence, phase6Boundary } from '../src/build-mode.native';
 import { Body, Button, Card, ErrorMessage, Loading, Notice, Screen } from '../src/components/ui';
 import { financialErrorMessage } from '../src/finance/errors';
 import type { FinancialEvidence } from '../src/finance/evidence-store';
 import { visibleFinancialPage } from '../src/finance/screen-state';
-import { captureGrantedFinancialFixture, verifyGrantedFinancialFixture } from '../src/test/granted-financial-fixture';
+import { boundaryA, boundaryB } from '../src/test/backend-policy';
+import { retainedApi, captureGrantedFinancialFixture, verifyGrantedFinancialFixture } from '../src/test/granted-financial-fixture';
 import { nativeGrantedFinancialFixturePorts } from '../src/test/native-granted-financial';
 import { deviceUnlockOptions } from '../src/auth/device-policy';
 
 export default function FinancialEvidenceCheck() {
   const { session, settings, busy, error: sessionError, financialEvidenceOpen, authorizeFinancialEvidence,
-    unlockFinancialEvidence, financialEvidencePage, captureFinancialEvidence, financialEvidenceOwnerCurrent, lock } = useSession();
+    testFinancialRollback, unlockFinancialEvidence, financialEvidencePage, captureFinancialEvidence, financialEvidenceOwnerCurrent, lock } = useSession();
+  const enabled = (phase6Evidence && settings.apiBaseUrl === retainedApi) ||
+    (phase6Boundary && [boundaryA, boundaryB].includes(settings.apiBaseUrl));
   const [page, setPage] = useState<{ owner: object; rows: FinancialEvidence[]; after: string | null;
     next: string | null; notice: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -45,7 +48,7 @@ export default function FinancialEvidenceCheck() {
   async function syntheticFixture(mode: 'capture' | 'verify') {
     if (!session) return;
     const owner = session;
-    const scope = { enabled: phase6Evidence, environment: settings.environment, apiBaseUrl: settings.apiBaseUrl,
+    const scope = { enabled, environment: settings.environment, apiBaseUrl: settings.apiBaseUrl,
       username: owner.user.username, identity: { ...owner.pointer.identity } };
     const current = () => mounted.current && financialEvidenceOwnerCurrent(owner);
     setPage(null); setFixture(null);
@@ -55,7 +58,7 @@ export default function FinancialEvidenceCheck() {
     if (!current()) return;
     setFixture({ owner, operationId: result.descriptor.operation.operation_id, commandHash: result.descriptor.commandHash, outcome: result.outcome });
   }
-  if (!phase6Evidence) return <Redirect href="/" />;
+  if (!enabled) return <Redirect href="/" />;
   // Private OS prompts may pause Android's activity. Do NOT keep the published
   // farm session visible, waive background locks or redirect away mid-handoff.
   if (!session && busy) return <Loading label="Farm data is locked while private financial authorization completes…" />;
@@ -68,6 +71,9 @@ export default function FinancialEvidenceCheck() {
       <Button disabled={busy || checking} title="Request current financial authorization online" onPress={() => { void run(authorizeFinancialEvidence); }} />
       <Button disabled={busy || checking} title="Unlock this session’s cached financial evidence" onPress={() => { void run(unlockFinancialEvidence); }} />
       <Button disabled={busy || checking} title="Lock farm and financial evidence" onPress={() => { void lock(); }} />
+      {phase6Boundary && financialEvidenceOpen &&
+        <Button disabled={busy || checking} title="Test financial clock rollback and lock evidence"
+          onPress={() => { void run(() => testFinancialRollback(session)); }} />}
       <ErrorMessage message={error ?? sessionError} announcementKey={attempt} />
     </Card>
     {financialEvidenceOpen && <Card title="Protected local evidence • not posted">
@@ -84,7 +90,7 @@ export default function FinancialEvidenceCheck() {
       </Card>)}
     </Card>}
     {financialEvidenceOpen && session.user.username === 'mobile-finance-manager' &&
-      settings.apiBaseUrl === 'http://10.0.2.2:7075/api/v1' && <Card title="Synthetic granted-storage fixture only">
+      enabled && <Card title="Synthetic granted-storage fixture only">
       <Body>This explicit test captures one fictitious MWK 12.34 entry through the authorized local evidence path. Its invoice and funding references are invented: it is not a real or valid payment, and is never posted or uploaded. No real farm data may be entered here.</Body>
       <Body>The original test operation, payload and hash are retained in a private synthetic descriptor before capture. Retry reuses only that original. Verify reads it without creating or capturing another entry. Missing or changed evidence stops the check; no reset or replacement is offered.</Body>
       <Button disabled={busy || checking} title="Capture or retry original synthetic fixture" onPress={() => { void run(() => syntheticFixture('capture')); }} />

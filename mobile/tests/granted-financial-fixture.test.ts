@@ -342,3 +342,17 @@ test('on-disk reopen and explicit denial retain the exact descriptor and origina
   assert.deepEqual(await db.all('SELECT c.*,d.state FROM financial_commands c JOIN financial_delivery d USING(operation_id) ORDER BY c.operation_id'), before);
   await reopened.close(); closed = true;
 });
+
+test('disposable and retained fixture descriptors cannot move across backend origins', async t => {
+  const { ports, state } = await setup(t);
+  const a = { ...scope(), apiBaseUrl: 'http://10.0.2.2:7076/api/v1' };
+  await captureGrantedFinancialFixture(a, ports);
+  const before = state.pages;
+  for (const other of [scope(), { ...scope(), apiBaseUrl: 'http://10.0.2.2:7077/api/v1' }]) {
+    await assert.rejects(verifyGrantedFinancialFixture(other, ports), /scope_mismatch/);
+    await assert.rejects(captureGrantedFinancialFixture(other, ports), /scope_mismatch/);
+  }
+  assert.equal(state.pages, before);
+  assert.equal(state.captures, 1);
+  assert.equal((await verifyGrantedFinancialFixture(a, ports)).outcome, 'verified');
+});

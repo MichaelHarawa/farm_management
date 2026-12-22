@@ -5,8 +5,10 @@ import { financialEvidenceHashInput, type FinancialEvidence } from '../finance/e
 import { financialUUIDOperation } from '../finance/uuid-commands';
 import { uuid, type StoreIdentity } from '../protocol';
 import { byteLength } from '../sync/protocol';
+import { boundaryA, boundaryB } from './backend-policy';
 
-const API = 'http://10.0.2.2:7075/api/v1';
+export const retainedApi = 'http://10.0.2.2:7075/api/v1';
+const fixtureApi = z.enum([retainedApi, boundaryA, boundaryB]);
 const MAX_DESCRIPTOR_BYTES = 16 * 1024;
 const identitySchema = z.strictObject({ actorId: uuid, deploymentId: uuid, deviceId: uuid });
 const digest = z.string().regex(/^[a-f0-9]{64}(?![\s\S])/);
@@ -49,7 +51,7 @@ function freeze<T>(value: T): T {
 /** Also used by native adapters BEFORE namespace derivation, hashing or constructing a file. */
 export function requireGrantedFinancialFixtureScope(scope: GrantedFinancialFixtureScope): GrantedFinancialFixtureScope {
   const parsed = z.strictObject({ enabled: z.literal(true), environment: z.literal('development'),
-    apiBaseUrl: z.literal(API), username: z.literal('mobile-finance-manager'), identity: identitySchema }).safeParse(scope);
+    apiBaseUrl: fixtureApi, username: z.literal('mobile-finance-manager'), identity: identitySchema }).safeParse(scope);
   if (!parsed.success) throw new FixtureFailure('granted_financial_fixture_unavailable');
   return freeze(parsed.data);
 }
@@ -68,7 +70,7 @@ function operationFor(operationId: string): Operation {
 const fixtureOperation = financialUUIDOperation.refine(value => canonical(value) === canonical(operationFor(value.operation_id)));
 const descriptorSchema = z.strictObject({ version: z.literal(1),
   kind: z.literal('owned-phase6-granted-financial-fixture-v1'),
-  scope: z.strictObject({ apiBaseUrl: z.literal(API), identity: identitySchema }),
+  scope: z.strictObject({ apiBaseUrl: fixtureApi, identity: identitySchema }),
   operation: fixtureOperation, commandHash: digest });
 export type GrantedFinancialFixtureDescriptor = z.infer<typeof descriptorSchema>;
 export interface GrantedFinancialFixtureResult {

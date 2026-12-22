@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import Constants from 'expo-constants';
-import { developmentChecksEnabled, localAcceptance, phase5Pilot } from '../build-mode.native';
+import { developmentChecksEnabled, localAcceptance, phase5Pilot, phase6Boundary } from '../build-mode.native';
 import { validateSettings } from '../config';
 import { capabilitiesSchema, registrationSchema, tokenPairSchema, userSchema, type Capabilities, type CurrentUser } from '../protocol';
 import { openEncrypted, storePartition } from '../db/native';
@@ -11,15 +11,17 @@ import { offlineAccess, requireCachedAccess } from './offline';
 import { sessionErrorMessage, type SessionStage } from './errors';
 import { SessionLifecycle } from './lifecycle';
 import { vault, type SessionPointer } from './vault';
-import { selectedTestBackend, testBackendA, testBackendAvailable, testBackendB } from '../test/backend-policy';
-import { createNativeFinancialCompartment, denyNativeFinancialAccess } from '../finance/native';
+import { boundaryA, boundaryB, selectedBoundaryBackend, selectedTestBackend, testBackendA, testBackendAvailable, testBackendB } from '../test/backend-policy';
+import { probeFinancialRollback, createNativeFinancialCompartment, denyNativeFinancialAccess } from '../finance/native';
 import type { FinancialCompartment } from '../finance/compartment';
 import type { FinancialEvidence } from '../finance/evidence-store';
 import { publishPrivateFinancialSession, requireFinancialSessionOwner, sameFinancialOrigin, type FinancialReentryOrigin } from './financial-reentry';
 
 const extra = Constants.expoConfig?.extra;
 const compiledSettings = validateSettings(String(extra?.environment ?? ''), String(extra?.apiBaseUrl ?? ''), !__DEV__ && !localAcceptance);
-const testControls = testBackendAvailable(compiledSettings, localAcceptance);
+const testControls = phase6Boundary || testBackendAvailable(compiledSettings, localAcceptance);
+const selectBackend = phase6Boundary ? selectedBoundaryBackend : selectedTestBackend;
+const [firstBackend, secondBackend] = phase6Boundary ? [boundaryA, boundaryB] : [testBackendA, testBackendB];
 interface CachedSession { user: CurrentUser; capabilities: Capabilities }
 interface OpenSession extends CachedSession { repository: Repository; pointer: SessionPointer; client: AuthClient; sensitive?: FinancialCompartment }
 interface State { ready: boolean; busy: boolean; error: string | null; session: OpenSession | null }
@@ -40,6 +42,7 @@ interface ContextValue extends State {
   captureFinancialEvidence(value: unknown, owner: object): Promise<FinancialEvidence>;
   financialEvidenceOwnerCurrent(owner: object): boolean;
   financialEvidenceOpen: boolean;
+  testFinancialRollback(owner: object): Promise<void>;
 }
 const Context = createContext<ContextValue | null>(null);
 export function useSession() { const value = useContext(Context); if (!value) throw new Error('Session provider required'); return value; }
@@ -250,11 +253,11 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   }
   async function switchTestBackend() {
     await action(async () => {
-      if (!testBackendAvailable(settings, testControls)) throw new Error('test_backend_unavailable');
+      selectBackend(settings.apiBaseUrl, compiledSettings, testControls);
       await close();
       const previous = await vault.readPointer();
       if (previous) await denyAuthorization(previous);
-      const next = selectedTestBackend(settings.apiBaseUrl === testBackendA ? testBackendB : testBackendA, compiledSettings, testControls);
+      const next = selectBackend(settings.apiBaseUrl === firstBackend ? secondBackend : firstBackend, compiledSettings, testControls);
       await vault.writeTestBackend(next.apiBaseUrl);
       setSettings(next);
     });
@@ -269,7 +272,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         session.pointer.offlineAllowed = false;
         await denyAuthorization(session.pointer, session);
         if (forceRefresh) {
-          if (!testBackendAvailable(settings, testControls) || session.user.username !== 'mobile-test-worker') throw new Error('test_backend_unavailable');
+          selectBackend(settings.apiBaseUrl, compiledSettings, testControls);
+          if (session.user.username !== (phase6Boundary ? 'mobile-finance-manager' : 'mobile-test-worker')) throw new Error('test_backend_unavailable');
           await session.client.refresh(); // Real Django rotation; no fabricated transport response.
         }
         const user = userSchema.parse(await session.client.read('/auth/me'));
@@ -344,7 +348,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     if (!testControls) return;
     let active = true;
     void vault.readTestBackend().then((base) => {
-      if (active && base) setSettings(selectedTestBackend(base, compiledSettings, testControls));
+      if (active && base) setSettings(selectBackend(base, compiledSettings, testControls));
     }).catch(() => {
       if (active) setState((s) => ({ ...s, error: 'Invalid synthetic backend selection. No store was opened.' }));
     }).finally(() => { if (active) setState((s) => ({ ...s, ready: true })); });
@@ -378,6 +382,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     revalidate: () => revalidate(), authorizeSync, switchTestBackend, testRefresh: () => revalidate(true),
     authorizeFinancialEvidence: () => enterFinancialEvidence('online'),
     unlockFinancialEvidence: () => enterFinancialEvidence('cached'),
+    testFinancialRollback: owner => financialWork(owner, probeFinancialRollback),
     financialEvidencePage: (after, owner) => financialWork(owner, compartment => compartment.page(after)),
     captureFinancialEvidence: (value, owner) => financialWork(owner, compartment => compartment.capture(value)),
     financialEvidenceOwnerCurrent,
