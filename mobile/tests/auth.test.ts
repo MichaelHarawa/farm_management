@@ -12,7 +12,19 @@ test('session diagnostics use only safe codes/statuses and fixed development sta
   assert.match(sessionErrorMessage(new Error(secret), 'encrypted_store'), /Step: encrypted local storage/);
   assert.match(sessionErrorMessage(new ApiError(401, secret), 'sign_in_request'), /HTTP 401/);
   assert.doesNotMatch(sessionErrorMessage(new ApiError(401, secret)), /private-token|Step:/);
-  assert.equal(sessionErrorMessage(new Error('device_unlock_cancelled')), 'device_unlock_cancelled');
+  assert.equal(sessionErrorMessage(new Error('device_unlock_cancelled')), 'Device unlock was cancelled. Try again to open your saved records.');
+});
+test('cached access refusal explains how to recover without exposing private or internal codes', () => {
+  for (const reason of ['sign_in_required', 'online_sign_in_required', 'original_identity_mismatch']) {
+    const message = sessionErrorMessage(new Error(reason));
+    assert.match(message, /Sign in online with the original account/);
+    assert.match(message, /Saved work remains/);
+    assert(!message.includes(reason));
+  }
+  for (const reason of ['database_key_missing', 'invalid_database_key']) {
+    assert.match(sessionErrorMessage(new Error(reason)), /Do not reset/);
+  }
+  assert.doesNotMatch(sessionErrorMessage(new Error('sign_in_required PRIVATE')), /PRIVATE|original account/);
 });
 test('financial denial has one fixed actionable message at financial and sign-in boundaries', () => {
   const error = new Error('financial_storage_reauthentication_required');
@@ -21,7 +33,7 @@ test('financial denial has one fixed actionable message at financial and sign-in
   assert.equal(financialErrorMessage(error), expected);
   assert.equal(sessionErrorMessage(error, 'financial_cached'), `${expected} Step: cached financial authorization.`);
   assert.equal(sessionErrorMessage(new Error('device_unlock_cancelled'), 'financial_online'),
-    'device_unlock_cancelled Step: current online financial authorization.');
+    'Device unlock was cancelled. Try again to open your saved records. Step: current online financial authorization.');
 });
 test('financial stage diagnostics never render unknown error text or trust arbitrary message objects', () => {
   for (const error of [new Error('financial_storage_reauthentication_required PRIVATE-token'),
