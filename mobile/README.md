@@ -11,6 +11,16 @@ hold can pause it without changing the saved choice. Access checks remain
 independent. Review individual receipts, dependencies and delays after a run.
 Financial submissions and approvals still require separate action.
 
+## Account isolation on Android 16 · 22 December 2026
+
+On the retained 19 October evidence build, the expired manager session
+could not open offline. A General Worker saw no manager records and received
+HTTP 403 on financial authorization. After fresh manager sign-in and private
+unlock, **Verify original synthetic fixture without capture** matched the
+original pending payment, complete payload and hash. No payment was uploaded.
+Use this read-only action for retained 7075 checks. Never recapture a missing
+entry. The newer expiry handling still needs a separate native run.
+
 ## Private payment recovery · 21 December 2026
 
 The default evidence profile stays on schema 1. Only an explicit delivery
