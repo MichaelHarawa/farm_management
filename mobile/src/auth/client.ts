@@ -187,6 +187,13 @@ export class AuthClient {
   }
 }
 
+/** Sizes and framing only (never body content), so an incomplete download can be diagnosed safely. */
+export class IncompleteResponseBody extends Error {
+  constructor(readonly received: number, readonly declared: number | null, readonly opens: boolean, readonly closes: boolean) {
+    super('response_body_incomplete');
+  }
+}
+
 export function httpTransport(base: string, poultryVersion: 1|2 = 1): Transport {
   return async (path, body, access, options) => {
     const financial = options !== undefined;
@@ -246,7 +253,16 @@ export function httpTransport(base: string, poultryVersion: 1|2 = 1): Transport 
       }
       if (Number(response.headers.get('Content-Length')) > maximum) throw new Error('response_too_large');
       const text = await response.text();
-      if (byteLength(text) > maximum) throw new Error('response_too_large');
+      // Expo's native fetch discards a buffered body when the JS response is garbage-collected, so `response`
+      // must stay referenced until the text arrives (the length check below does that). A body that does not
+      // match its declared, unencoded length is incomplete and is never parsed into partial data.
+      const received = byteLength(text), declared = response.headers.get('Content-Length');
+      if (received > maximum) throw new Error('response_too_large');
+      if (declared !== null && !response.headers.has('Content-Encoding') &&
+        (!/^\d{1,9}$/.test(declared.trim()) || Number(declared) !== received)) {
+        throw new IncompleteResponseBody(received, /^\d{1,9}$/.test(declared.trim()) ? Number(declared) : null,
+          text.startsWith('{'), text.endsWith('}'));
+      }
       return JSON.parse(text);
     } finally { clearTimeout(timeout); }
   };

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { invoiceReferenceDetail } from '../src/finance/invoice-references';
 import { ReferencePackReader } from '../src/finance/reference-pack-client';
 import { isReferencePackPath, packBootstrap, packContinuation } from '../src/finance/reference-paths';
-import { ApiError, AuthClient, httpTransport } from '../src/auth/client';
+import { ApiError, AuthClient, IncompleteResponseBody, httpTransport } from '../src/auth/client';
 import { referenceCheckMessage, runReferenceCheck } from '../src/test/reference-pack-check';
 import { boundaryA, boundaryB, boundaryC, nextBoundaryBackend, selectedBoundaryBackend } from '../src/test/backend-policy';
 import { canonical } from '../src/db/repository';
@@ -250,6 +250,32 @@ test('dedicated versioned GET and no-store response are mandatory for financial 
   }finally{globalThis.fetch=original;}
 });
 
+test('a body shorter or longer than its declared length is rejected before parsing',async()=>{
+  const transport=httpTransport('https://synthetic.invalid');
+  const original=globalThis.fetch;
+  const body='{"label":"Synthetic · loan"}', bytes=Buffer.byteLength(body);
+  const respond=(headers:Record<string,string>,text=body)=>{globalThis.fetch=async()=>new Response(text,{headers:{'Cache-Control':'no-store',...headers}});};
+  try{
+    respond({'Content-Length':String(bytes)});
+    assert.deepEqual(await transport('/me',undefined),{label:'Synthetic · loan'});
+    respond({});
+    assert.deepEqual(await transport('/me',undefined),{label:'Synthetic · loan'});
+    for(const declared of [String(bytes+1),String(bytes-1),'12x','']){
+      respond({'Content-Length':declared});
+      await assert.rejects(transport('/me',undefined),/^Error: response_body_incomplete$/);
+    }
+    respond({'Content-Length':'3048'},'{"pa');
+    const failure=await transport(packBootstrap,undefined,'access',{financialReferencePack:1}).catch((error:unknown)=>error);
+    assert.ok(failure instanceof IncompleteResponseBody);
+    assert.deepEqual([failure.message,failure.received,failure.declared,failure.opens,failure.closes],['response_body_incomplete',4,3048,true,false]);
+    assert.equal(referenceCheckMessage(failure),'A server response arrived incomplete (response_body_incomplete: received 4 of 3048 '+
+      'declared bytes, starts with { and does not end with }). Nothing partial is shown.');
+    assert.doesNotMatch(referenceCheckMessage(failure),/"pa/);
+    respond({'Content-Length':String(bytes+40),'Content-Encoding':'gzip'});
+    assert.deepEqual(await transport('/me',undefined),{label:'Synthetic · loan'});
+  }finally{globalThis.fetch=original;}
+});
+
 test('payment parent review checks exact amounts, all original lines and funding versions without changing pending work',async()=>{
   const data=await fixture();
   const values=[data.manifest,...data.pages,{...delta,changes:[],fragments:[]}];
@@ -314,6 +340,19 @@ test('boundary reference diagnostic shows only a complete verified download and 
   await assert.rejects(runReferenceCheck(foreign.client, expected.identity, epoch, hash, () => true, true), /session_changed/);
   assert.match(referenceCheckMessage(new ApiError(403, 'permission_denied')), /HTTP 403, permission_denied.*Nothing was downloaded/);
   assert.match(referenceCheckMessage(new Error('reference_pack_access_required')), /Nothing partial is shown/);
+  assert.match(referenceCheckMessage(new Error('financial_reference_pack_page_mismatch_retain_replica')),
+    /verification \(financial_reference_pack_page_mismatch_retain_replica\)/);
+  const schema = referencePackPage.safeParse({ ...data.pages[0], expires_at: 'not a time' });
+  assert.equal(schema.success, false);
+  assert.match(referenceCheckMessage(schema.error), /verification \(schema [a-z_]+ at expires_at\)/);
+  assert.match(referenceCheckMessage(new Error('financial_pack_cache_policy_required')), /verification \(financial_pack_cache_policy_required\)/);
+  for (const raw of [new Error('Private response text 12.34'), new TypeError('Network request failed'), 'reference_pack_x',
+    new Error('payee_FICTITIOUS'), new Error('a'.repeat(30) + '_' + 'b'.repeat(60))]) {
+    const message = referenceCheckMessage(raw);
+    assert.match(message, /^Finance reference download did not complete/);
+    assert.doesNotMatch(message, /Private|12\.34|Network request|FICTITIOUS|aaaa/);
+  }
+  assert.match(referenceCheckMessage(new TypeError('Network request failed')), /did not complete \(TypeError\)/);
 });
 
 test('current binding reports the token that will be sent and refuses another identity without a request', async () => {

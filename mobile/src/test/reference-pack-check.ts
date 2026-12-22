@@ -1,7 +1,7 @@
 /** Prompt 04 boundary-build diagnostic only. Online, explicit, no database, queue, cache or upload.
  * The result lives in screen memory and must be dropped on background, account change or exit. */
-import type { z } from 'zod';
-import { ApiError, type AuthClient } from '../auth/client';
+import { ZodError, type z } from 'zod';
+import { ApiError, IncompleteResponseBody, type AuthClient } from '../auth/client';
 import { canonical } from '../db/repository';
 import { byteLength } from '../sync/protocol';
 import type { StoreIdentity } from '../protocol';
@@ -68,8 +68,26 @@ export function referenceCheckMessage(error: unknown): string {
   if (error instanceof Error && error.message === 'reference_pack_access_required') {
     return 'Download stopped because access changed, the app left the foreground or the check was interrupted. Nothing partial is shown; start again from the beginning.';
   }
-  if (error instanceof Error && error.message.startsWith('reference_pack_')) {
-    return `The download failed verification (${error.message}). Nothing partial is shown.`;
+  if (error instanceof IncompleteResponseBody) {
+    return `A server response arrived incomplete (response_body_incomplete: received ${error.received} of ` +
+      `${error.declared ?? 'an unreadable number of'} declared bytes, ${error.opens ? 'starts' : 'does not start'} with { and ` +
+      `${error.closes ? 'ends' : 'does not end'} with }). Nothing partial is shown.`;
   }
-  return 'Finance reference download did not complete. Check the connection and sign-in. Nothing partial is shown.';
+  const code = referenceFailureCode(error);
+  if (code) return `The download failed verification (${code}). Nothing partial is shown.`;
+  const kind = error instanceof Error && /^[A-Za-z]{1,40}$/.test(error.name) ? ` (${error.name})` : '';
+  return `Finance reference download did not complete${kind}. Check the connection and sign-in. Nothing partial is shown.`;
+}
+
+/** Fixed snake_case internal codes, or a schema error's type and field path. Never raw response or message text. */
+export function referenceFailureCode(error: unknown): string | null {
+  if (!(error instanceof Error)) return null;
+  if (/^[a-z][a-z0-9]*(_[a-z0-9]+){1,12}$/.test(error.message) && error.message.length <= 80) return error.message;
+  if (error instanceof ZodError) {
+    const issue = error.issues[0];
+    const path = (issue?.path ?? []).filter(part => typeof part === 'number' || /^[a-z0-9_]{1,40}$/.test(String(part)))
+      .slice(0, 6).join('.');
+    return `schema ${/^[a-z_]{1,40}$/.test(String(issue?.code)) ? issue!.code : 'invalid'} at ${path || 'root'}`;
+  }
+  return null;
 }

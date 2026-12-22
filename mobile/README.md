@@ -94,6 +94,15 @@ no partial rows. A worker or stakeholder gets HTTP 403, and the app returns
 to sign-in. The 7078 server has its own owned database, users and fictitious
 invoices. It serves sign-in and the three reference-pack GET routes only.
 
+Expo's native fetch can resolve `text()` with a truncated body when the
+connection fails mid-read. On the API 24 emulator this cut the last byte from
+multi-segment responses when the server closed straight after writing. Every
+request through `httpTransport` now checks the body's UTF-8 length against
+`Content-Length` (when the body is not encoded). A mismatch throws
+`IncompleteResponseBody` (`response_body_incomplete`, sizes only) before the
+body is parsed. For API 24 runs, start the 7078 server with
+`P04_CLOSE_DELAY_MS=50`.
+
 ## Historical pilot notes
 
 **Phase5, 4 October 2026: implemented source; native acceptance pending.** Daily
