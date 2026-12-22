@@ -93,6 +93,20 @@ export class AuthClient {
     return this.authorizedRequest(path, undefined, { financialReferences: 1 });
   }
 
+  /** Claims of the in-memory access token that the next bound read will send.
+   * No network request unless the token must first be rotated. Never returns the token. */
+  async currentBinding(identity: StoreIdentity): Promise<MobileAccessBinding> {
+    if (this.locked) throw new ApiError(401, 'session_locked');
+    const expected = financialCommandIdentity.parse(identity);
+    if (!this.access) await this.refresh();
+    let binding: MobileAccessBinding;
+    try { binding = mobileAccessBinding(this.access ?? ''); }
+    catch { throw new ApiError(401, 'financial_storage_bound_access_required'); }
+    if (binding.actorId !== expected.actorId || binding.deviceId !== expected.deviceId ||
+        binding.deploymentId !== expected.deploymentId) throw new ApiError(403, 'financial_command_identity_mismatch');
+    return binding;
+  }
+
   async readReferencePack(path: string, identity: StoreIdentity): Promise<FinancialBoundHTTPRead> {
     if (!isReferencePackPath(path)) throw new ApiError(403, 'route_unavailable');
     return await this.authorizedRequest(path, undefined, {financialReferencePack:1},

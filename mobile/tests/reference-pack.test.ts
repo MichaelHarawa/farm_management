@@ -4,7 +4,9 @@ import { test } from 'node:test';
 import { invoiceReferenceDetail } from '../src/finance/invoice-references';
 import { ReferencePackReader } from '../src/finance/reference-pack-client';
 import { isReferencePackPath, packBootstrap, packContinuation } from '../src/finance/reference-paths';
-import { AuthClient, httpTransport } from '../src/auth/client';
+import { ApiError, AuthClient, httpTransport } from '../src/auth/client';
+import { referenceCheckMessage, runReferenceCheck } from '../src/test/reference-pack-check';
+import { boundaryA, boundaryB, boundaryC, nextBoundaryBackend, selectedBoundaryBackend } from '../src/test/backend-policy';
 import { canonical } from '../src/db/repository';
 import { entity as operationalEntity, pack as operationalPack } from '../src/sync/protocol';
 import { referencePackId, referencePackEntity, referencePackManifest, referencePackPage, referencePackDelta,
@@ -277,4 +279,64 @@ test('payment parent review checks exact amounts, all original lines and funding
   await assert.rejects(readerFor(values).reader.paymentParents(invalid,read),/funding_total_mismatch/);
   invalid.payload.invoices[0]!.invoice_version='b'.repeat(64);
   await assert.rejects(readerFor(values).reader.paymentParents(invalid,read),/invoice_parent_changed/);
+});
+
+function checkClient(values: unknown[], bound = binding) {
+  const paths: string[] = [];
+  return { paths, client: {
+    async currentBinding(identity: typeof expected.identity) { assert.deepEqual(identity, expected.identity); return bound; },
+    async readReferencePack(path: string) { paths.push(path); return { binding, response: values[paths.length - 1] }; },
+  } };
+}
+
+test('boundary reference diagnostic shows only a complete verified download and never a partial one', async () => {
+  const data = await fixture();
+  const values = [data.manifest, ...data.pages, { ...delta, changes: [], fragments: [] }];
+  const complete = checkClient(values);
+  const result = await runReferenceCheck(complete.client, expected.identity, epoch, hash, () => true, true);
+  assert.equal(result.rowCount, 2);
+  assert.equal(result.requests, values.length);
+  assert.equal(result.canonicalBytes, Buffer.byteLength(canonical(data.rows)));
+  assert.deepEqual(result.rows.map(row => [row.kind, row.id]), [['funding', actor], ['invoice', device]]);
+  assert.match(result.rows[0]!.detail, /not a cash balance/);
+  assert.match(result.rows[1]!.detail, /original MWK 150\.00 .* not current outstanding/);
+  for (let stop = 1; stop <= values.length; stop++) {
+    const interrupted = checkClient(values);
+    await assert.rejects(runReferenceCheck(interrupted.client, expected.identity, epoch, hash, () => true, true, stop),
+      /reference_pack_access_required/);
+    assert.equal(interrupted.paths.length, stop);
+  }
+  const disabled = checkClient(values);
+  await assert.rejects(runReferenceCheck(disabled.client, expected.identity, epoch, hash, () => true, false), /access_required/);
+  await assert.rejects(runReferenceCheck(disabled.client, expected.identity, epoch, hash, () => false, true), /access_required/);
+  assert.deepEqual(disabled.paths, []);
+  const foreign = checkClient(values, { ...binding, sessionId: device });
+  await assert.rejects(runReferenceCheck(foreign.client, expected.identity, epoch, hash, () => true, true), /session_changed/);
+  assert.match(referenceCheckMessage(new ApiError(403, 'permission_denied')), /HTTP 403, permission_denied.*Nothing was downloaded/);
+  assert.match(referenceCheckMessage(new Error('reference_pack_access_required')), /Nothing partial is shown/);
+});
+
+test('current binding reports the token that will be sent and refuses another identity without a request', async () => {
+  const token = ['header', Buffer.from(JSON.stringify({ token_type: 'access', user_id: actor, deployment_id: deployment,
+    mobile_device_id: device, mobile_session_id: snapshotId, exp: 2000000000 })).toString('base64url'), 'signature'].join('.');
+  let calls = 0;
+  const auth = new AuthClient(async () => { calls++; return {}; }, { async read() { return null; }, async write() {} }, async () => {});
+  auth.setAccess(token);
+  assert.deepEqual(await auth.currentBinding(expected.identity), binding);
+  await assert.rejects(auth.currentBinding({ ...expected.identity, deviceId: entityId }), /identity_mismatch/);
+  assert.equal(calls, 0);
+  auth.lock();
+  await assert.rejects(auth.currentBinding(expected.identity), /session_locked/);
+});
+
+test('boundary backend switching keeps A to B and adds only the 7078 reference server', () => {
+  const compiled = { environment: 'development', apiBaseUrl: boundaryA } as Parameters<typeof selectedBoundaryBackend>[1];
+  assert.equal(nextBoundaryBackend(boundaryA), boundaryB);
+  assert.equal(nextBoundaryBackend(boundaryB), boundaryC);
+  assert.equal(nextBoundaryBackend(boundaryC), boundaryA);
+  assert.equal(selectedBoundaryBackend(boundaryC, compiled, true).apiBaseUrl, boundaryC);
+  assert.throws(() => selectedBoundaryBackend('http://10.0.2.2:7075/api/v1', compiled, true), /unavailable/);
+  assert.throws(() => selectedBoundaryBackend(boundaryC, compiled, false), /unavailable/);
+  assert.throws(() => selectedBoundaryBackend(boundaryC, { ...compiled, apiBaseUrl: boundaryB }, true), /unavailable/);
+  assert.throws(() => nextBoundaryBackend('http://10.0.2.2:7079/api/v1'), /unavailable/);
 });

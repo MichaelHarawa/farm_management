@@ -11,7 +11,7 @@ import { offlineAccess, requireCachedAccess } from './offline';
 import { sessionErrorMessage, type SessionStage } from './errors';
 import { SessionLifecycle } from './lifecycle';
 import { vault, type SessionPointer } from './vault';
-import { boundaryA, boundaryB, selectedBoundaryBackend, selectedTestBackend, testBackendA, testBackendAvailable, testBackendB } from '../test/backend-policy';
+import { boundaryA, boundaryB, nextBoundaryBackend, selectedBoundaryBackend, selectedTestBackend, testBackendA, testBackendAvailable, testBackendB } from '../test/backend-policy';
 import { probeFinancialRollback, createNativeFinancialCompartment, denyNativeFinancialAccess } from '../finance/native';
 import type { FinancialCompartment } from '../finance/compartment';
 import type { FinancialEvidence } from '../finance/evidence-store';
@@ -43,6 +43,8 @@ interface ContextValue extends State {
   financialEvidenceOwnerCurrent(owner: object): boolean;
   financialEvidenceOpen: boolean;
   testFinancialRollback(owner: object): Promise<void>;
+  /** Same published session, still allowed and in the foreground. No IO. */
+  sessionOwnerCurrent(owner: object): boolean;
 }
 const Context = createContext<ContextValue | null>(null);
 export function useSession() { const value = useContext(Context); if (!value) throw new Error('Session provider required'); return value; }
@@ -257,7 +259,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       await close();
       const previous = await vault.readPointer();
       if (previous) await denyAuthorization(previous);
-      const next = selectBackend(settings.apiBaseUrl === firstBackend ? secondBackend : firstBackend, compiledSettings, testControls);
+      const next = selectBackend(phase6Boundary ? nextBoundaryBackend(settings.apiBaseUrl) :
+        settings.apiBaseUrl === firstBackend ? secondBackend : firstBackend, compiledSettings, testControls);
       await vault.writeTestBackend(next.apiBaseUrl);
       setSettings(next);
     });
@@ -311,6 +314,11 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       return capabilities;
     }); } finally { running.current=false; }
   },[lifecycle, denyAuthorization]);
+  function sessionOwnerCurrent(owner: object) {
+    const session = lifecycle.current;
+    return session !== null && session === owner && session.pointer.offlineAllowed &&
+      offlineAccess(session.pointer.clock, Date.now()).allowed && AppState.currentState === 'active';
+  }
   function financialEvidenceOwnerCurrent(owner: object) {
     const session = lifecycle.current;
     return session !== null && session === owner && session.pointer.offlineAllowed &&
@@ -385,7 +393,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     testFinancialRollback: owner => financialWork(owner, probeFinancialRollback),
     financialEvidencePage: (after, owner) => financialWork(owner, compartment => compartment.page(after)),
     captureFinancialEvidence: (value, owner) => financialWork(owner, compartment => compartment.capture(value)),
-    financialEvidenceOwnerCurrent,
+    financialEvidenceOwnerCurrent, sessionOwnerCurrent,
     financialEvidenceOpen: state.session?.sensitive?.isOpen ?? false,
   }}>{children}</Context.Provider>;
 }

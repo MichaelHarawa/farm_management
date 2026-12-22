@@ -82,6 +82,18 @@ Workers and stakeholders cannot download these packs. Confirmed payable and
 cash amounts still require authoritative checks. Offline reference retention
 and native financial workflow access remain gated.
 
+### Disposable reference download check · 22 December 2026
+
+The boundary build adds a third synthetic server, 7078. **Switch synthetic
+test backend** now cycles 7076 → 7077 → 7078 → 7076. On 7078 only, More shows
+**Finance reference download checks**. That screen downloads the complete
+reference snapshot and change run online and shows it in memory. It stores
+nothing on the phone, and leaving the foreground clears the view. It never
+offers payment. **Test: interrupt download after first page** must end with
+no partial rows. A worker or stakeholder gets HTTP 403, and the app returns
+to sign-in. The 7078 server has its own owned database, users and fictitious
+invoices. It serves sign-in and the three reference-pack GET routes only.
+
 ## Historical pilot notes
 
 **Phase5, 4 October 2026: implemented source; native acceptance pending.** Daily
