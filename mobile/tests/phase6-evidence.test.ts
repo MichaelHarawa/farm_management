@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
-import { phase6EvidenceEnabled, phase4PilotEnabled, phase5PilotEnabled, localAcceptanceEnabled } from '../src/build-mode-policy';
+import { phase6EvidenceEnabled, phase6BoundaryEnabled, phase4PilotEnabled, phase5PilotEnabled, localAcceptanceEnabled } from '../src/build-mode-policy';
 import { financialErrorMessage } from '../src/finance/errors';
 import { ApiError } from '../src/auth/client';
 import { visibleFinancialPage } from '../src/finance/screen-state';
@@ -44,11 +44,12 @@ test('real Expo config isolates financial evidence and preserves all earlier acc
     { port: '7071', flag: '', enabled: 'localAcceptance' },
     { port: '7073', flag: 'MOBILE_PHASE4_PILOT', enabled: 'phase4Pilot' },
     { port: '7074', flag: 'MOBILE_PHASE5_PILOT', enabled: 'phase5Pilot' },
+    { port: '7076', flag: 'MOBILE_PHASE6_BOUNDARY', enabled: 'phase6Boundary' },
     { port: '7075', flag: 'MOBILE_PHASE6_EVIDENCE', enabled: 'phase6Evidence' },
   ];
   for (const profile of profiles) {
     const env = { ...process.env, APP_ENV: 'development', MOBILE_RELEASE: '0', MOBILE_LOCAL_ACCEPTANCE: '1',
-      MOBILE_PHASE4_PILOT: '0', MOBILE_PHASE5_PILOT: '0', MOBILE_PHASE6_EVIDENCE: '0',
+      MOBILE_PHASE4_PILOT: '0', MOBILE_PHASE5_PILOT: '0', MOBILE_PHASE6_EVIDENCE: '0', MOBILE_PHASE6_BOUNDARY: '0',
       API_BASE_URL: `http://10.0.2.2:${profile.port}/api/v1`, ...(profile.flag ? { [profile.flag]: '1' } : {}) };
     const result = spawnSync(process.execPath, ['--require', 'tsx/cjs', '-e',
       "const c=require('./app.config.ts').default;process.stdout.write(JSON.stringify({extra:c.extra,backup:c.android.allowBackup}));"], { env, encoding: 'utf8' });
@@ -65,6 +66,8 @@ test('real Expo config isolates financial evidence and preserves all earlier acc
 });
 test('build wrapper refuses mixed profiles, foreign backend, production, release and unsupported ABIs before build tools', () => {
   for (const [args, changes] of [
+    [['--phase6-boundary-acceptance', '--phase6-evidence-acceptance'], {}],
+    [['--phase6-boundary-acceptance'], { API_BASE_URL: base }],
     [['--phase6-evidence-acceptance', '--phase5-acceptance'], {}],
     [['--phase6-evidence-acceptance', '--phase4-acceptance'], {}],
     [['--phase6-evidence-acceptance'], { API_BASE_URL: 'http://10.0.2.2:7070/api/v1' }],
@@ -75,6 +78,21 @@ test('build wrapper refuses mixed profiles, foreign backend, production, release
     const result = spawnSync(process.execPath, ['scripts/build-android.cjs', ...args], { encoding: 'utf8',
       env: { ...process.env, APP_ENV: 'development', API_BASE_URL: base, MOBILE_RELEASE: '0', ...changes } });
     assert.equal(result.status, 1); assert(!result.stdout.includes('prebuild'));
-    assert.match(result.stderr, /Usage:|Local acceptance requires|Phase 6 evidence acceptance/);
+    assert.match(result.stderr, /Usage:|Local acceptance requires|Phase 6 (evidence|boundary) acceptance/);
+  }
+});
+
+test('disposable boundary profile cannot run against retained evidence or open an upload pilot', () => {
+  const build = { ...native, applicationId: 'com.farmmanagement.mobile.dev.acceptance.boundary' };
+  const api = 'http://10.0.2.2:7076/api/v1';
+  assert(phase6BoundaryEnabled('development', api, true, build));
+  for (const wrong of [native, null, { ...build, buildType: 'release' }]) {
+    assert(!phase6BoundaryEnabled('development', api, true, wrong));
+  }
+  assert(!phase6BoundaryEnabled('development', base, true, build));
+  assert(!phase6BoundaryEnabled('production', api, true, build));
+  assert(!phase6BoundaryEnabled('development', api, false, build));
+  for (const gate of [phase6EvidenceEnabled, phase4PilotEnabled, phase5PilotEnabled, localAcceptanceEnabled]) {
+    assert(!gate('development', api, true, build));
   }
 });

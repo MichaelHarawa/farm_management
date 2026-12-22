@@ -32,3 +32,10 @@ export function phase6EvidenceEnabled(environment: unknown, apiBaseUrl: unknown,
   return environment === 'development' && apiBaseUrl === 'http://10.0.2.2:7075/api/v1' && flag === true &&
     build.applicationId === 'com.farmmanagement.mobile.dev.acceptance.phase6' && build.buildType === 'localAcceptance';
 }
+
+export function phase6BoundaryEnabled(environment: unknown, apiBaseUrl: unknown, flag: unknown, nativeBuild: unknown): boolean {
+  if (!nativeBuild || typeof nativeBuild !== 'object') return false;
+  const build = nativeBuild as Record<string, unknown>;
+  return environment === 'development' && apiBaseUrl === 'http://10.0.2.2:7076/api/v1' && flag === true &&
+    build.applicationId === 'com.farmmanagement.mobile.dev.acceptance.boundary' && build.buildType === 'localAcceptance';
+}
