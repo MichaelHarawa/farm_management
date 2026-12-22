@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ApiError, AuthClient, type Credentials } from '../src/auth/client';
-import { offlineAccess } from '../src/auth/offline';
+import { offlineAccess, requireCachedAccess } from '../src/auth/offline';
 import { validateSettings } from '../src/config';
 import { sessionErrorMessage } from '../src/auth/errors';
 import { serializedCredentials } from '../src/auth/credential-store';
@@ -131,5 +131,28 @@ test('environment validation rejects cleartext release, credentials and unexpect
   assert.equal(validateSettings('staging', 'https://staging.example.test/api/v1', true).environment, 'staging');
   for (const [env, url, release] of [['production', 'http://example.test/api/v1', true], ['development', 'http://example.test/api/v1', false], ['development', 'http://10.0.2.2:7070/api/v1', true], ['staging', 'https://user:secret@example.test/api/v1', false], ['staging', 'https://example.test/api/v1/', false], ['staging', 'https://example.test/api/v1?token=secret', false]] as const) {
     assert.throws(() => validateSettings(env, url, release));
+  }
+});
+
+
+test('clock changes during private unlock require durable denial before access can resume', async () => {
+  const start = 100000, expiry = start + 86400000;
+  const clock = { validatedLocalMs:start, validatedServerMs:200000, highWaterMs:start, operationalDays:1, sensitiveHours:1 };
+  let denials = 0;
+  const deny = async () => { denials++; };
+  await requireCachedAccess(clock, start + 60000, deny);
+  await requireCachedAccess(clock, start + 59000, deny);
+  assert.equal(clock.highWaterMs, start + 60000);
+  await assert.rejects(requireCachedAccess(clock, start + 57000, deny), /clock_rollback/);
+  assert.equal(denials, 1);
+  await assert.rejects(requireCachedAccess(clock, expiry, deny), /offline_window_expired/);
+  assert.equal(denials, 2);
+  assert.equal(offlineAccess({...clock,highWaterMs:expiry},expiry-1000).allowed, false);
+  await assert.rejects(requireCachedAccess(clock, expiry, async () => { throw new Error('denial_write_failed'); }), /denial_write_failed/);
+  for (const code of ['clock_rollback','offline_window_expired']) {
+    const message = sessionErrorMessage(new Error(code));
+    assert.match(message, /sign in online/i);
+    assert.match(message, /saved work/);
+    assert.doesNotMatch(message, /_/);
   }
 });

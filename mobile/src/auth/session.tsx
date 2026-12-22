@@ -7,7 +7,7 @@ import { capabilitiesSchema, registrationSchema, tokenPairSchema, userSchema, ty
 import { openEncrypted, storePartition } from '../db/native';
 import type { Repository } from '../db/repository';
 import { AuthClient, httpTransport } from './client';
-import { offlineAccess } from './offline';
+import { offlineAccess, requireCachedAccess } from './offline';
 import { sessionErrorMessage, type SessionStage } from './errors';
 import { SessionLifecycle } from './lifecycle';
 import { vault, type SessionPointer } from './vault';
@@ -168,22 +168,18 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       if (!lifecycle.isCurrent(generation) || lifecycle.current) throw new Error('session_locked');
       const stored = await vault.credentials(pointer.partition).read();
       if (!stored || stored.rotation !== 'ready') throw new Error('sign_in_required');
-      const access = offlineAccess(pointer.clock, Date.now());
-      if (!access.allowed) {
-        await vault.writePointer({ ...pointer, offlineAllowed: false });
-        throw new Error(access.reason);
-      }
+      const validate = () => requireCachedAccess(pointer.clock, Date.now(), () => denyAuthorization(pointer));
+      await validate();
       stage.current = 'encrypted_store';
       const repository = await openEncrypted(pointer.partition, pointer.identity);
       try {
-        const afterUnlock = offlineAccess(pointer.clock, Date.now());
-        if (!afterUnlock.allowed) throw new Error(afterUnlock.reason);
+        await validate();
         const saved = await repository.metadata<CachedSession>('session');
         if (!saved) throw new Error('online_sign_in_required');
         const cached = { user: userSchema.parse(saved.user), capabilities: capabilitiesSchema.parse(saved.capabilities) };
         if (cached.user.id !== pointer.identity.actorId || cached.capabilities.deployment_id !== pointer.identity.deploymentId || cached.capabilities.device_id !== pointer.identity.deviceId) throw new Error('original_identity_mismatch');
         stage.current = 'save_session';
-        pointer.clock.highWaterMs = Math.max(pointer.clock.highWaterMs, Date.now());
+        await validate();
         await vault.writePointer(pointer);
         return { ...cached, repository, pointer, client: clientFor(pointer, repository, generation) };
       } catch (error) { await repository.db.close(); throw error; }
@@ -220,7 +216,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
           else await opened.sensitive.unlockCached();
         },
         async publish(opened) {
-          if (!offlineAccess(opened.pointer.clock, Date.now()).allowed) throw new Error('sign_in_required');
+          await requireCachedAccess(opened.pointer.clock, Date.now(), () => denyAuthorization(opened.pointer, opened));
           await publish(opened, generation);
         },
         async dispose(opened) {
