@@ -21,6 +21,29 @@ original pending payment, complete payload and hash. No payment was uploaded.
 Use this read-only action for retained 7075 checks. Never recapture a missing
 entry. The newer expiry handling still needs a separate native run.
 
+### Disposable access checks
+
+Build with `npm.cmd run build:android -- --phase6-boundary-acceptance --abi=x86_64`
+for an x86_64 emulator. Verify the application ID ends in
+`.dev.acceptance.boundary`. This development package uses two dedicated
+synthetic servers on 7076 and 7077. Keep independent ownership reports,
+signing keys and empty business databases. Do not repoint the 7075 app.
+
+1. On 7076, sign in as the synthetic manager. In **More**, check the deployment
+   ID and open the financial evidence checks. Request online authorization.
+   Android unlocks ordinary records and financial evidence separately.
+2. Capture the fictitious entry once in this new sandbox. Record its operation
+   ID and hash. **Test financial clock rollback** makes one protected read
+   observe yesterday's time. Expect a locked financial store, no visible
+   evidence and a requirement for fresh authorization. Never change system time.
+3. Switch to 7077 and check that cached access is refused. Sign in, confirm a
+   different deployment and verify the first protected page is empty. Only
+   this disposable registration may be revoked. Check that the server rejects
+   the next access check and the app refuses a cached restart.
+4. Return to 7076, sign in, authorize and use **Verify original synthetic
+   fixture without capture**. Require the same ID, payload, hash and pending
+   status. Audit both servers for zero uploads and unchanged business counts.
+
 ## Private payment recovery · 21 December 2026
 
 The default evidence profile stays on schema 1. Only an explicit delivery
